@@ -177,8 +177,7 @@ class NvidiaKeyStore(context: Context) {
                     setRequestProperty("Content-Type", "application/json")
                     setRequestProperty("Accept", "application/json")
                     if (provider == Provider.OPENROUTER) {
-                        setRequestProperty("HTTP-Referer", "https://github.com/momentdevotional-lab/Joynvidia")
-                        setRequestProperty("X-Title", "Joyride")
+                        setRequestProperty("X-Title", "nano")
                     }
                 }
             } catch (e: Exception) {
@@ -200,6 +199,44 @@ class NvidiaKeyStore(context: Context) {
             } finally {
                 conn.disconnect()
             }
+        }
+
+        private val EMAIL_RE = Regex("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}")
+        private val UPI_RE = Regex("\b[A-Za-z0-9._-]{2,}@(?:upi|okaxis|okhdfcbank|okicici|oksbi|ybl|ibl|axl|paytm|apl)\b", RegexOption.IGNORE_CASE)
+        private val PHONE_RE = Regex("(?<!\\d)(?:\\+?\\d{1,3}[\\s.-]?)?(?:\\(?\\d{3,5}\\)?[\\s.-]?)\\d{3,5}[\\s.-]?\\d{4}(?!\\d)")
+        private val CARD_OR_ID_RE = Regex("(?<!\\d)(?:\\d[ -]?){12,19}(?!\\d)")
+        private val OTP_RE = Regex("(?i)(otp|pin|passcode|password|cvv|code)\\s*[:=-]?\\s*\\d{4,8}")
+        private val API_KEY_RE = Regex("\b(?:nvapi-|sk-or-v1-|sk-|gsk_|AIza)[A-Za-z0-9_-]{12,}\b")
+
+        private val SENSITIVE_PACKAGE_HINTS = listOf(
+            "bank", "paytm", "phonepe", "paisa", "gpay", "tez", "bhim", "upi",
+            "wallet", "credit", "finance", "1password", "bitwarden", "keepass",
+            "lastpass", "dashlane", "authy", "authenticator", "keystore", "wallet"
+        )
+
+        /** Strips personal data (emails, phone numbers, card/ID numbers, OTPs, UPI IDs, API keys). */
+        fun redactPii(input: String): String {
+            if (input.isEmpty()) return input
+            return input
+                .replace(API_KEY_RE, "[REDACTED_KEY]")
+                .replace(OTP_RE, "$1: [REDACTED]")
+                .replace(EMAIL_RE, "[REDACTED_EMAIL]")
+                .replace(UPI_RE, "[REDACTED_UPI]")
+                .replace(CARD_OR_ID_RE, "[REDACTED_NUMBER]")
+                .replace(PHONE_RE, "[REDACTED_PHONE]")
+        }
+
+        fun isSensitivePackage(pkg: String?): Boolean {
+            if (pkg.isNullOrBlank()) return false
+            val lower = pkg.lowercase()
+            return SENSITIVE_PACKAGE_HINTS.any { lower.contains(it) }
+        }
+
+        fun noTrainingNote(provider: Provider): String = when (provider) {
+            Provider.OPENROUTER -> "No-training flag ON (data_collection: deny)."
+            Provider.OPENAI -> "No-training flag ON (store: false)."
+            Provider.GEMINI -> "No-training note: use a paid Gemini API key to disable logging."
+            else -> "PII redaction ON. Check ${provider.displayName} API retention terms."
         }
 
         fun extractErrorMessage(raw: String): String {
@@ -337,6 +374,20 @@ class NvidiaKeyStore(context: Context) {
 
     fun baseUrl(provider: Provider = activeProvider): String =
         (if (provider == Provider.CUSTOM) customBaseUrl() else provider.baseUrl).trimEnd('/')
+
+    fun privacyShieldEnabled(): Boolean =
+        store.getBoolean("privacy_shield", true)
+
+    fun savePrivacyShield(enabled: Boolean) {
+        store.edit().putBoolean("privacy_shield", enabled).apply()
+    }
+
+    fun sendScreenshotsEnabled(): Boolean =
+        store.getBoolean("send_screenshots", true)
+
+    fun saveSendScreenshots(enabled: Boolean) {
+        store.edit().putBoolean("send_screenshots", enabled).apply()
+    }
 
     fun voiceGender(): VoiceGender =
         VoiceGender.fromId(store.getString("voice_gender", VoiceGender.AUTO.id))

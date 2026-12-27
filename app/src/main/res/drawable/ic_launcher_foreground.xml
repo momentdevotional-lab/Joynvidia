@@ -1,0 +1,31 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Sleek rounded geometric 'n' emblem -->
+    <path
+        android:pathData="M34,74 L34,47 C34,39.2 40.2,33 48,33 L54,33 C63.9,33 72,41.1 72,51 L72,74"
+        android:fillColor="@android:color/transparent"
+        android:strokeWidth="10"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:type="linear"
+                android:startX="34"
+                android:startY="33"
+                android:endX="74"
+                android:endY="74">
+                <item android:offset="0.0" android:color="#FF47F3FF" />
+                <item android:offset="0.6" android:color="#FF1E9BFF" />
+                <item android:offset="1.0" android:color="#FF7B61FF" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- AI spark dot -->
+    <path
+        android:pathData="M73,30 m-5,0 a5,5 0,1 0,10 0 a5,5 0,1 0,-10 0"
+        android:fillColor="#FF47F3FF" />
+</vector>

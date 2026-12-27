@@ -55,7 +55,7 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
         return ink.add(params, width, height).also { if (it) pointer.dismissGreeting() }
     }
 
-    fun point(x: Float, y: Float, press: Boolean, travelMs: Long = 100) {
+    fun point(x: Float, y: Float, press: Boolean, travelMs: Long = 280) {
         pointer.point(x, y, press, travelMs)
     }
 
@@ -92,7 +92,7 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
         wm.addView(notice, layout(WRAP_CONTENT, WRAP_CONTENT, FLAG_NOT_TOUCHABLE).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
             y = topInset + dp(6)
-            title = "Joyride session end"
+            title = "nano session end"
         })
         ax.keepEndPill(notice, 5_000L)
         return true

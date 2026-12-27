@@ -85,7 +85,7 @@ class SkydiveForeground : android.app.Service() {
         if (voice) MainActivity.update(getString(R.string.listening))
         else MainActivity.update(getString(R.string.working))
         observe()
-        Log.i("Joyride", "NVIDIA agent connected in ${SystemClock.elapsedRealtime()-start} ms")
+        Log.i("nano", "nano agent connected in ${SystemClock.elapsedRealtime()-start} ms")
     }
 
     internal fun setMicrophoneMuted(value: Boolean) {
@@ -124,7 +124,7 @@ class SkydiveForeground : android.app.Service() {
         if ((width > height) != (screen.width() > screen.height())) return false
         w = width
         h = height
-        if (++count == 1) Log.i("Joyride", "First frame ${w}x$h in ${SystemClock.elapsedRealtime()-start} ms")
+        if (++count == 1) Log.i("nano", "First frame ${w}x$h in ${SystemClock.elapsedRealtime()-start} ms")
         return true
     }
 
@@ -172,7 +172,7 @@ class SkydiveForeground : android.app.Service() {
         val pillShown = try {
             timedOut && reason != null && controls?.showEndPill(reason) == true
         } catch (e: RuntimeException) {
-            Log.w("Joyride", "Could not show timeout message", e)
+            Log.w("nano", "Could not show timeout message", e)
             false
         }
         if (!pillShown) controls?.close()
@@ -181,7 +181,7 @@ class SkydiveForeground : android.app.Service() {
         MainActivity.update(reason.orEmpty())
         val message = reason ?: "Session ended"
         if (reason != null && !pillShown) Toast.makeText(this, reason, Toast.LENGTH_SHORT).show()
-        Log.i("Joyride", "$message · $count usable frames")
+        Log.i("nano", "$message · $count usable frames")
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }

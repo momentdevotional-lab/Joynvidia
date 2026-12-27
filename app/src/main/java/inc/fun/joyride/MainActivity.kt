@@ -305,6 +305,22 @@ class MainActivity : ComponentActivity() {
             setSelection(voiceGenders.indexOf(keys.voiceGender()).coerceAtLeast(0))
         }
 
+        val privacyCheck = CheckBox(this).apply {
+            text = "Privacy Shield (redact personal data & block sensitive apps)"
+            textSize = 12f
+            isChecked = keys.privacyShieldEnabled()
+        }
+        val screenshotCheck = CheckBox(this).apply {
+            text = "Send screen images to AI (uncheck for text-only)"
+            textSize = 12f
+            isChecked = keys.sendScreenshotsEnabled()
+        }
+        val privacyNote = TextView(this).apply {
+            textSize = 11f
+            setTextColor(Color.DKGRAY)
+            setPadding(0, dp(2), 0, dp(6))
+        }
+
         val statusText = TextView(this).apply {
             textSize = 12f
             setPadding(0, dp(10), 0, 0)
@@ -345,6 +361,7 @@ class MainActivity : ComponentActivity() {
             } else {
                 customModel.setText(keys.model(p))
             }
+            privacyNote.text = NvidiaKeyStore.noTrainingNote(p)
             statusText.visibility = View.GONE
         }
 
@@ -402,6 +419,9 @@ class MainActivity : ComponentActivity() {
         layout.addView(customModel)
         layout.addView(voiceLabel)
         layout.addView(voiceSpinner)
+        layout.addView(privacyCheck)
+        layout.addView(screenshotCheck)
+        layout.addView(privacyNote)
         layout.addView(testButton)
         layout.addView(statusText)
 
@@ -428,6 +448,8 @@ class MainActivity : ComponentActivity() {
                 }
                 val chosenVoice = voiceGenders.getOrElse(voiceSpinner.selectedItemPosition) { NvidiaKeyStore.VoiceGender.AUTO }
                 keys.saveVoiceGender(chosenVoice)
+                keys.savePrivacyShield(privacyCheck.isChecked)
+                keys.saveSendScreenshots(screenshotCheck.isChecked)
                 keys.save(enteredKey, chosenModel, selectedProvider, customUrl)
                 Toast.makeText(this, "Saved ${selectedProvider.displayName} key.", Toast.LENGTH_SHORT).show()
                 if (advanceToAccess) show(Page.ACCESS) else refresh()
@@ -445,7 +467,7 @@ class MainActivity : ComponentActivity() {
             startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
             accessStep = AccessStep.RETRY
         } catch (_: ActivityNotFoundException) {
-            Toast.makeText(this, "Touch and hold Joyride, then tap App info.", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "Touch and hold nano, then tap App info.", Toast.LENGTH_LONG).show()
         }
     }
 

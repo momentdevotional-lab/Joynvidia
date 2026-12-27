@@ -49,7 +49,7 @@ internal class NvidiaAgent(
 ) : AutoCloseable {
 
     companion object {
-        private const val TAG = "JoyrideAgent"
+        private const val TAG = "nanoAgent"
         private const val MAX_IMAGE_WIDTH = 540
         private const val JPEG_QUALITY = 60
         private const val MAX_STEPS_PER_COMMAND = 12
@@ -63,7 +63,7 @@ internal class NvidiaAgent(
     }
 
     private val main = Handler(Looper.getMainLooper())
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("JoyrideAgent"))
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("nanoAgent"))
     private val keyStore = NvidiaKeyStore(owner)
     private val audioManager = owner.getSystemService(AudioManager::class.java)
 
@@ -96,7 +96,7 @@ internal class NvidiaAgent(
         val provider = keyStore.activeProvider
         val apiKey = keyStore.apiKey(provider)
         if (apiKey.isNullOrBlank()) {
-            finish("Add your ${provider.displayName} API key in Joyride settings.")
+            finish("Add your ${provider.displayName} API key in nano settings.")
             return
         }
         try {
@@ -182,7 +182,7 @@ internal class NvidiaAgent(
         imageReader = ImageReader.newInstance(captureWidth, captureHeight, PixelFormat.RGBA_8888, 2)
         // Start with surface = null so we only capture on demand (prevents phone lag while talking!).
         virtualDisplay = proj.createVirtualDisplay(
-            "JoyrideCapture",
+            "nanoCapture",
             captureWidth,
             captureHeight,
             metrics.densityDpi,
@@ -432,7 +432,7 @@ internal class NvidiaAgent(
                     .orEmpty()
                 if (spoken.isNotEmpty() && !closed) {
                     if (spoken.equals("stop", ignoreCase = true) ||
-                        spoken.equals("stop joyride", ignoreCase = true) ||
+                        spoken.equals("stop nano", ignoreCase = true) ||
                         spoken.equals("exit", ignoreCase = true)
                     ) {
                         speak("Goodbye.") { finish(null) }
@@ -516,7 +516,11 @@ internal class NvidiaAgent(
                     // Always run observe() on Main thread to avoid UI race conditions and jank.
                     withContext(Dispatchers.Main) { owner.observe() }
 
-                    val frameJpeg = captureScreenshotBase64()
+                    val privacyOn = keyStore.privacyShieldEnabled()
+                    val activePkg = withContext(Dispatchers.Main) { runCatching { ax.target()?.app }.getOrNull() }
+                    val blockShot = !keyStore.sendScreenshotsEnabled() ||
+                        (privacyOn && NvidiaKeyStore.isSensitivePackage(activePkg))
+                    val frameJpeg = if (blockShot) null else captureScreenshotBase64()
                     val uiTree = dumpUiElements()
                     val screenW = captureWidth
                     val screenH = captureHeight
@@ -618,10 +622,14 @@ internal class NvidiaAgent(
     }
 
     private fun showLabel(text: String) {
-        val params = JSONObject()
-            .put("text", text)
-            .put("input_window", owner.generation)
         main.post {
+            owner.observe()
+            val epoch = owner.generation
+            if (epoch < 0 || captureWidth <= 0 || captureHeight <= 0) return@post
+            owner.frame(epoch, System.currentTimeMillis(), captureWidth, captureHeight)
+            val params = JSONObject()
+                .put("text", text)
+                .put("input_window", epoch)
             owner.dispatch("skydive_label", params) {}
         }
     }
@@ -629,25 +637,54 @@ internal class NvidiaAgent(
     private suspend fun executeAction(action: String, p: JSONObject): Boolean =
         suspendCancellableCoroutine { cont ->
             main.post {
+                // Re-sync active window and frame dimensions right before dispatching so gestures
+                // never fail due to a stale generation ID after the AI network call finishes.
+                owner.observe()
                 val epoch = owner.generation
                 val done: (Boolean) -> Unit = { ok ->
                     if (cont.isActive) cont.resume(ok)
                 }
+                if (epoch < 0 || captureWidth <= 0 || captureHeight <= 0) {
+                    Log.w(TAG, "Action blocked: no controllable target window (epoch=$epoch)")
+                    MainActivity.update("Open another app — nano can't move the cursor on this screen.")
+                    return@post done(false)
+                }
+                owner.frame(epoch, System.currentTimeMillis(), captureWidth, captureHeight)
                 when (action) {
                     "tap", "click" -> {
-                        val payload = JSONObject()
-                            .put("x", p.optInt("x", 0))
-                            .put("y", p.optInt("y", 0))
+                        val tx = p.optInt("x", 0).coerceIn(0, captureWidth - 1)
+                        val ty = p.optInt("y", 0).coerceIn(0, captureHeight - 1)
+                        val cursorPayload = JSONObject()
+                            .put("x", tx)
+                            .put("y", ty)
                             .put("input_window", epoch)
-                        owner.dispatch("click", payload, done)
+                        owner.dispatch("skydive_cursor", cursorPayload) {}
+                        main.postDelayed({
+                            val tapPayload = JSONObject()
+                                .put("x", tx)
+                                .put("y", ty)
+                                .put("input_window", owner.generation)
+                            owner.frame(owner.generation, System.currentTimeMillis(), captureWidth, captureHeight)
+                            owner.dispatch("click", tapPayload, done)
+                        }, 280L)
                     }
                     "long_press" -> {
-                        val payload = JSONObject()
-                            .put("x", p.optInt("x", 0))
-                            .put("y", p.optInt("y", 0))
-                            .put("mouse_button", "right")
+                        val tx = p.optInt("x", 0).coerceIn(0, captureWidth - 1)
+                        val ty = p.optInt("y", 0).coerceIn(0, captureHeight - 1)
+                        val cursorPayload = JSONObject()
+                            .put("x", tx)
+                            .put("y", ty)
                             .put("input_window", epoch)
-                        owner.dispatch("click", payload, done)
+                        owner.dispatch("skydive_cursor", cursorPayload) {}
+                        main.postDelayed({
+                            val pressPayload = JSONObject()
+                                .put("x", tx)
+                                .put("y", ty)
+                                .put("mouse_button", "right")
+                                .put("input_window", owner.generation)
+                            owner.frame(owner.generation, System.currentTimeMillis(), captureWidth, captureHeight)
+                            owner.dispatch("click", pressPayload, done)
+                        }, 280L)
                     }
                     "swipe", "drag" -> {
                         val payload = JSONObject()
@@ -784,8 +821,11 @@ internal class NvidiaAgent(
 
         while (queue.isNotEmpty() && items.length() < MAX_UI_NODES) {
             val node = queue.removeFirst()
-            val text = node.text?.toString()?.trim().orEmpty()
-            val desc = node.contentDescription?.toString()?.trim().orEmpty()
+            val privacyOn = keyStore.privacyShieldEnabled()
+            val rawText = node.text?.toString()?.trim().orEmpty()
+            val rawDesc = node.contentDescription?.toString()?.trim().orEmpty()
+            val text = if (privacyOn) NvidiaKeyStore.redactPii(rawText) else rawText
+            val desc = if (privacyOn) NvidiaKeyStore.redactPii(rawDesc) else rawDesc
             val useful = node.isClickable || node.isEditable || text.isNotEmpty() || desc.isNotEmpty()
             if (useful && !node.isPassword) {
                 node.getBoundsInScreen(rect)
@@ -826,7 +866,7 @@ internal class NvidiaAgent(
         }
 
         val systemPrompt = """
-            You are Joy, a friendly, fast Android voice assistant and phone control agent.
+            You are nano, a friendly, fast on-device Android voice assistant and phone control agent.
             Always include a short, natural, spoken "say" string so you talk back to the user on every command.
             If the user asks a general question, greets you, or wants a chat reply (no phone action needed), respond with:
             {"action":"done","say":"your helpful spoken answer"}
@@ -845,10 +885,13 @@ internal class NvidiaAgent(
             Never enter passwords or payment info. Keep "say" short and conversational.
         """.trimIndent()
 
+        val privacyOn = keyStore.privacyShieldEnabled()
+        val safeGoal = if (privacyOn) NvidiaKeyStore.redactPii(goal) else goal
+        val safeHistory = if (privacyOn) history.takeLast(4).map { NvidiaKeyStore.redactPii(it) } else history.takeLast(4)
         val userText = buildString {
-            appendLine("User command: $goal")
+            appendLine("User command: $safeGoal")
             appendLine("Step: $step / $maxSteps")
-            if (history.isNotEmpty()) appendLine("History: ${history.takeLast(4).joinToString(" | ")}")
+            if (safeHistory.isNotEmpty()) appendLine("History: ${safeHistory.joinToString(" | ")}")
             appendLine("UI elements: $uiElements")
         }
 
@@ -874,6 +917,16 @@ internal class NvidiaAgent(
                     .put(JSONObject().put("role", "system").put("content", systemPrompt))
                     .put(JSONObject().put("role", "user").put("content", content))
             )
+        // Request zero data retention / no training where supported by the provider API.
+        when (provider) {
+            NvidiaKeyStore.Provider.OPENROUTER -> {
+                body.put("provider", JSONObject().put("data_collection", "deny"))
+            }
+            NvidiaKeyStore.Provider.OPENAI -> {
+                body.put("store", false)
+            }
+            else -> Unit
+        }
 
         var lastError: Exception? = null
         val endpoint = "$baseUrl/chat/completions"
@@ -889,8 +942,7 @@ internal class NvidiaAgent(
                 setRequestProperty("Content-Type", "application/json")
                 setRequestProperty("Accept", "application/json")
                 if (provider == NvidiaKeyStore.Provider.OPENROUTER) {
-                    setRequestProperty("HTTP-Referer", "https://github.com/momentdevotional-lab/Joynvidia")
-                    setRequestProperty("X-Title", "Joyride")
+                    setRequestProperty("X-Title", "nano")
                 }
             }
             try {

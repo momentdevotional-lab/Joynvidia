@@ -170,7 +170,7 @@ internal class SkydivePointer(context: Context) : FrameLayout(context) {
         greetingPending = !bubble.show(context.getString(text), persistent = connecting)
     }
 
-    fun point(x: Float, y: Float, press: Boolean = false, travelMs: Long = 100) {
+    fun point(x: Float, y: Float, press: Boolean = false, travelMs: Long = 280) {
         if (!available) return
         dismissGreeting()
         move(x, y, press, travelMs)

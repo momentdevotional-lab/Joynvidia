@@ -1,25 +1,27 @@
 <resources xmlns:tools="http://schemas.android.com/tools">
-    <string name="app_name" translatable="false">Joyride</string>
-    <string name="skydive_access_title">NVIDIA API key required</string>
-    <string name="skydive_access_detail">Add your free NVIDIA NIM API key from <a href="https://build.nvidia.com/settings/api-keys">build.nvidia.com</a> to control your phone with Joy.</string>
+    <string name="app_name" translatable="false">nano</string>
+    <string name="skydive_access_title">API key required</string>
+    <string name="skydive_access_detail">Add your own API key (NVIDIA NIM, Gemini, OpenRouter, Groq, OpenAI, or custom) to control your phone with nano.</string>
     <string name="switch_account">API key &amp; model</string>
-    <string name="controls_name">Joyride Controls</string>
-    <string name="controls_wait">Connecting to Joyride Controls…</string>
-    <string name="controls_timeout">Joyride Controls didn’t connect. Tap Start to try again.</string>
-    <string name="controls_hint">Tap %1$s.\nBlocked? Return to Joyride.</string>
-    <string name="home_credit">Open-source fork of <a href="https://github.com/fundotinc/joyride">Joyride</a>\nSupports NVIDIA NIM, Gemini, OpenRouter &amp; more</string>
+    <string name="controls_name">nano Controls</string>
+    <string name="controls_wait">Connecting to nano Controls…</string>
+    <string name="controls_timeout">nano Controls didn’t connect. Tap Start to try again.</string>
+    <string name="controls_hint">Tap %1$s.
+Blocked? Return to nano.</string>
+    <string name="home_credit">Open-source on-device AI assistant
+No third-party servers — uses only your API key</string>
     <string name="more_options">More options</string>
     <string name="replay_setup">Replay setup</string>
     <string name="sign_out">Clear API key</string>
-    <string name="widget_name">Start Joyride</string>
-    <string name="widget_description">Start a voice session with Joy.</string>
+    <string name="widget_name">Start nano</string>
+    <string name="widget_description">Start a voice session with nano.</string>
     <string name="add_widget">Add Widget to Home</string>
     <string name="add_tile">Add to Quick Settings</string>
     <string name="tile_active">Active</string>
     <string name="tile_inactive">Inactive</string>
-    <string name="tile_already_added">Joyride is already in Quick Settings.</string>
-    <string name="manual_tile">Open Quick Settings, tap Edit, and add Joyride.</string>
-    <string name="manual_widget">Touch and hold an empty spot on your Home screen, then choose Widgets → Joyride → Start Joyride.</string>
+    <string name="tile_already_added">nano is already in Quick Settings.</string>
+    <string name="manual_tile">Open Quick Settings, tap Edit, and add nano.</string>
+    <string name="manual_widget">Touch and hold an empty spot on your Home screen, then choose Widgets → nano → Start nano.</string>
     <!-- The animation paints each dot independently. -->
     <string name="connecting" tools:ignore="TypographyEllipsis">Connecting...</string>
     <string name="listening">Listening</string>
@@ -27,26 +29,28 @@
     <string name="unmute_microphone">Unmute microphone</string>
     <string name="microphone_muted">Microphone muted</string>
     <string name="connecting_muted">Connecting with microphone muted…</string>
-    <string name="voice_greeting">"Let's ride!"</string>
+    <string name="voice_greeting">"Ready to help!"</string>
     <string name="working">Working</string>
-    <string name="access">During a session, Joyride reads the focused window, taps, swipes and edits text on your behalf. Screen sharing starts separately. Return to Joyride and tap Stop to end control.</string>
-    <string name="meet_joy">Open the foil pouch to meet Joy</string>
-    <string name="greeting">"Hi, I'm Joy."</string>
-    <string name="sharing_notice">While in use, Joyride sends screenshots and voice commands to your selected AI provider (NVIDIA NIM, Gemini, OpenRouter, Groq, OpenAI, or custom) using your own encrypted API key.</string>
-    <string name="enable_controls">Turn on %1$s to let Joy use any apps you have installed.</string>
-    <string name="access_help_title">Did Android block Joyride?</string>
-    <string name="access_help">In App info, tap ⋮ and choose\n<b>Allow restricted settings</b>.</string>
+    <string name="access">During a session, nano stays on your device, reads the focused window, moves the cursor, taps, swipes and edits text for you. Return to nano and tap Stop to end control.</string>
+    <string name="meet_joy">Open the foil pouch to meet nano</string>
+    <string name="greeting">"Hi, I'm nano."</string>
+    <string name="sharing_notice">Screen capture and voice recognition stay on your device. No creator servers are contacted — commands are sent only to the AI provider API key you configure (stored encrypted on this device).</string>
+    <string name="enable_controls">Turn on %1$s to let nano use any apps you have installed.</string>
+    <string name="access_help_title">Did Android block nano?</string>
+    <string name="access_help">In App info, tap ⋮ and choose
+<b>Allow restricted settings</b>.</string>
     <string name="open_app_info">Open App info</string>
     <string name="retry_title">Back to Accessibility</string>
-    <string name="retry_help">Tap <b>^1</b>, then turn on\n<b>Use ^1</b>.</string>
+    <string name="retry_help">Tap <b>^1</b>, then turn on
+<b>Use ^1</b>.</string>
     <string name="still_blocked">Still blocked?</string>
     <string name="open_accessibility">Open Accessibility</string>
-    <string name="start_voice">Start Joyride with voice</string>
-    <string name="stop_session">Stop Joyride</string>
-    <string name="session_active">Joyride is active</string>
+    <string name="start_voice">Start nano with voice</string>
+    <string name="stop_session">Stop nano</string>
+    <string name="session_active">nano is active</string>
     <string name="sign_in_channel">API setup</string>
     <string name="signing_in">Configuring AI provider…</string>
-    <string name="return_to_finish">Return to Joyride to continue.</string>
+    <string name="return_to_finish">Return to nano to continue.</string>
     <string name="login_cancelled">Setup cancelled.</string>
     <string name="pill_timeout">Max session length hit</string>
 </resources>
