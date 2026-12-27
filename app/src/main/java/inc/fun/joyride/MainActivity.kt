@@ -539,7 +539,7 @@ class MainActivity : ComponentActivity() {
                 }
                 val chosenVoice = voiceGenders.getOrElse(voiceSpinner.selectedItemPosition) { NvidiaKeyStore.VoiceGender.AUTO }
                 keys.saveVoiceGender(chosenVoice)
-                keys.saveTtsEngine(engines.getOrElse(engineSpinner.selectedItemPosition) { "system" }.first)
+                keys.saveTtsEngine(engines.getOrElse(engineSpinner.selectedItemPosition) { "system" to "System" }.first)
                 keys.saveOfflineVoice(offlineVoices.getOrElse(offlineVoiceSpinner.selectedItemPosition) { "af_heart" })
                 keys.saveVoiceSpeed(speechRate.progress / 100f)
                 keys.saveAutoModel(autoModelCheck.isChecked)
