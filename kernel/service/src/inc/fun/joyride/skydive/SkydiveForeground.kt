@@ -90,6 +90,22 @@ class SkydiveForeground : android.app.Service() {
 
     internal fun showBanner(text: String): Boolean = controls?.announce(text) == true
 
+    internal fun acknowledgeCursor() {
+        if (active === this) controls?.acknowledge()
+    }
+
+    internal fun moveCursor(x: Float, y: Float, press: Boolean = false, travelMs: Long = 200L, longPress: Boolean = false) {
+        if (active === this) controls?.point(x, y, press, travelMs, longPress)
+    }
+
+    internal fun setFrameSize(width: Int, height: Int) {
+        if (active === this && width > 0 && height > 0) {
+            w = width
+            h = height
+            controls?.frame(generation.toInt(), width, height)
+        }
+    }
+
     internal fun setMicrophoneMuted(value: Boolean) {
         if (active === this) agent?.setMuted(value)
     }
@@ -123,8 +139,8 @@ class SkydiveForeground : android.app.Service() {
      */
     fun idleAtSystemUi(): Boolean {
         if (active !== this) return false
-        val w = getSystemService(android.app.KeyguardManager::class.java)!!.isKeyguardLocked
-        return w || runCatching { ax.target() }.getOrNull() == null
+        val locked = getSystemService(android.app.KeyguardManager::class.java)!!.isKeyguardLocked
+        return locked || runCatching { ax.target() }.getOrNull() == null
     }
 
     fun interruptInput() {
@@ -133,11 +149,14 @@ class SkydiveForeground : android.app.Service() {
     }
 
     fun frame(epoch: Long, stamp: Long, width: Int, height: Int): Boolean {
-        if (active !== this || epoch != generation || epoch < 0) return false
+        if (active !== this) return false
         if ((width > height) != (screen.width() > screen.height())) return false
+        // Always keep overlay frame dimensions synced so the cursor maps accurately even on
+        // non-controllable windows (launcher, system dialogs).
         w = width
         h = height
         controls?.frame(epoch.toInt(), width, height)
+        if (epoch != generation || epoch < 0) return false
         if (++count == 1) Log.i("nano", "First frame ${w}x$h in ${SystemClock.elapsedRealtime()-start} ms")
         return true
     }
@@ -148,13 +167,30 @@ class SkydiveForeground : android.app.Service() {
             gesture?.cancel(p.optLong("gesture_id", -1))
             return done(true)
         }
+        // Always allow cursor movement and banners to render, even when no controllable window is focused.
+        if (method == "skydive_label") {
+            return done(controls?.announce(p.optString("text", "")) == true)
+        }
+        if (method == "skydive_cursor") {
+            val fw = if (w > 0) w else controls?.frameWidth ?: 0
+            val fh = if (h > 0) h else controls?.frameHeight ?: 0
+            if (fw > 0 && fh > 0) {
+                controls?.frame(generation.toInt(), fw, fh)
+            }
+            val cx = p.optDouble("x", Double.NaN)
+            val cy = p.optDouble("y", Double.NaN)
+            if (!cx.isNaN() && !cy.isNaN()) {
+                controls?.point(cx.toFloat(), cy.toFloat(), p.optBoolean("press", false), p.optLong("travel_ms", 200L))
+                return done(true)
+            }
+            return done(false)
+        }
         observe()
         val window = target ?: return done(false)
         if (p.optLong("input_window", -1) != generation || w == 0) return done(false)
         if (method == "press_key" || method == "type_text") controls?.dismissGreeting()
         try {
             when (method) {
-                "skydive_label" -> done(controls?.announce(p.getString("text")) == true)
                 "skydive_ink" -> done(controls?.draw(p, w, h) == true)
                 "type_text" -> done(SkydiveEditor.apply(ax, window, p, p.getString("text")))
                 "press_key" -> done(when (p.getString("key").lowercase()) {

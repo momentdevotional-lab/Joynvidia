@@ -25,10 +25,16 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
     private val ink = SkydiveInk(ax)
     private val pointer = SkydivePointer(ax)
     // Frame dimensions the model is talking about. Set by frame(); the AI gives coordinates in the
-    // capture's pixel space (scaled down to <=540 px), NOT in screen pixels.
+    // capture's pixel space (scaled down to <=480 px), NOT in screen pixels.
     internal var frameWidth = 0
     internal var frameHeight = 0
-    internal fun frame(epoch: Int, w: Int, h: Int) { frameWidth = w; frameHeight = h; lastFrameAt = System.currentTimeMillis() }
+    internal fun frame(epoch: Int, w: Int, h: Int) {
+        if (w > 0 && h > 0) {
+            frameWidth = w
+            frameHeight = h
+            lastFrameAt = System.currentTimeMillis()
+        }
+    }
     internal var lastFrameAt = 0L
     private val layer = FrameLayout(ax).apply {
         clipChildren = false
@@ -49,6 +55,8 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
 
     fun dismissGreeting() = pointer.dismissGreeting()
 
+    fun acknowledge() = pointer.acknowledge()
+
     fun announce(value: String) = banner.show(value).also { if (it) pointer.dismissGreeting() }
 
     fun draw(params: JSONObject, width: Int, height: Int): Boolean {
@@ -61,18 +69,18 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
         return ink.add(params, width, height).also { if (it) pointer.dismissGreeting() }
     }
 
-    fun point(x: Float, y: Float, press: Boolean, travelMs: Long = 280, longPress: Boolean = false) {
+    fun point(x: Float, y: Float, press: Boolean, travelMs: Long = 200, longPress: Boolean = false) {
         val (sx, sy) = toScreen(x, y)
         pointer.point(sx, sy, press, travelMs, longPress)
     }
 
-    /** The AI answers in capture-frame pixels; the overlay lives in screen pixels. */
+    /** The AI answers in capture-frame pixels; the overlay lives in full window bounds (including system bars). */
     internal fun toScreen(x: Float, y: Float): Pair<Float, Float> {
         val fw = frameWidth
         val fh = frameHeight
         if (fw <= 0 || fh <= 0) return x to y
-        val metrics = ax.resources.displayMetrics
-        return (x / fw * metrics.widthPixels) to (y / fh * metrics.heightPixels)
+        val bounds = wm.maximumWindowMetrics.bounds
+        return (x / fw * bounds.width()) to (y / fh * bounds.height())
     }
 
     fun targetChanged(available: Boolean) {

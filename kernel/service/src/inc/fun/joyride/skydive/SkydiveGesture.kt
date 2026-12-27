@@ -75,10 +75,13 @@ internal class SkydiveGesture(private val ax: SkydiveWindows, private val screen
         if (phase == "down" && id <= lastId) return done(false)
         // Colour the press state by the real gesture shape: a 600 ms contact is a long press, not a tap.
         val longPress = method == "click" && p.optString("mouse_button") == "right"
+        val travel = if (p.optBoolean("already_flown", false)) 0L else 200L
         overlay.point(
             p.optInt("x", p.optInt("from_x", 0)).toFloat(),
             p.optInt("y", p.optInt("from_y", 0)).toFloat(),
-            press = method == "click" || phase == "down", longPress = longPress
+            press = method == "click" || phase == "down",
+            travelMs = travel,
+            longPress = longPress
         )
         when (method) {
             "skydive_cursor" -> done(true)
