@@ -715,8 +715,6 @@ class MainActivity : ComponentActivity() {
         if (!pendingStart) return
         pendingStart = false
         if (result == RESULT_OK && data != null && keys.hasKey && !live) {
-            val activity = this
-            connected = true
             val ok = try {
                 androidx.core.content.ContextCompat.startForegroundService(this,
                     Intent(this, SkydiveForeground::class.java)
