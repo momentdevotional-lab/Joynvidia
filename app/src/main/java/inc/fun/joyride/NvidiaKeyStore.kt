@@ -21,6 +21,29 @@ import javax.net.ssl.HttpsURLConnection
  */
 class NvidiaKeyStore(context: Context) {
 
+    enum class BrainMode(val id: String, val label: String, val description: String) {
+        ZERO_KEY_INSTANT(
+            "zero_key_instant",
+            "Zero-Key Instant Mode",
+            "0 MB extra storage — instant native Accessibility commands & voice"
+        ),
+        OFFLINE_LOCAL_LLM(
+            "offline_local_llm",
+            "Zero-Key Offline AI Brain",
+            "Runs a local Gemma / Qwen model on-device with no API key"
+        ),
+        CLOUD_BYOK(
+            "cloud_byok",
+            "Cloud BYOK Mode",
+            "Optional user API key (Gemini, Groq, NVIDIA NIM, Ollama, custom)"
+        );
+
+        companion object {
+            fun fromId(id: String?): BrainMode =
+                entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: ZERO_KEY_INSTANT
+        }
+    }
+
     enum class VoiceGender(val id: String, val label: String) {
         AUTO("auto", "Default voice"),
         MALE("male", "Male voice"),
@@ -114,7 +137,7 @@ class NvidiaKeyStore(context: Context) {
         ),
         CUSTOM(
             id = "custom",
-            displayName = "Custom (OpenAI-compatible)",
+            displayName = "Custom / Ollama endpoint",
             baseUrl = "",
             getKeyUrl = "https://openrouter.ai/keys",
             keyHint = "API key (Bearer token)",
@@ -491,6 +514,23 @@ class NvidiaKeyStore(context: Context) {
 
     fun saveVoiceSpeed(speed: Float) {
         store.edit().putFloat("voice_speed", speed.coerceIn(0f, 1f)).apply()
+    }
+
+    fun brainMode(): BrainMode =
+        BrainMode.fromId(store.getString("brain_mode", BrainMode.ZERO_KEY_INSTANT.id))
+
+    fun saveBrainMode(mode: BrainMode) {
+        store.edit().putString("brain_mode", mode.id).apply()
+    }
+
+    fun localModelFile(): java.io.File? {
+        val path = store.getString("local_model_path", null)?.takeIf { it.isNotBlank() } ?: return null
+        return java.io.File(path).takeIf { it.exists() && it.length() > 1_000_000L }
+    }
+
+    fun saveLocalModelFile(file: java.io.File?) {
+        if (file == null) store.edit().remove("local_model_path").apply()
+        else store.edit().putString("local_model_path", file.absolutePath).apply()
     }
 
     fun userName(): String =

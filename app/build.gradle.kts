@@ -53,6 +53,8 @@ dependencies {
     implementation("io.github.webrtc-sdk:android:150.7871.10")
     // Offline speech: Kokoro-82M runs on ONNX Runtime, Apache-2.0 weights, no network at runtime.
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
+    // Optional on-device local LLM inference (Gemma / Qwen .task / .litertlm models).
+    implementation("com.google.mediapipe:tasks-genai:0.10.27")
     androidTestImplementation("androidx.test:runner:1.7.0")
     androidTestImplementation("androidx.test.ext:junit:1.3.0")
     testImplementation("junit:junit:4.13.2")

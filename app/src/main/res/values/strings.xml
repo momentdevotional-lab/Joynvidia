@@ -1,7 +1,7 @@
 <resources xmlns:tools="http://schemas.android.com/tools">
     <string name="app_name" translatable="false">Nano</string>
-    <string name="skydive_access_title">API key required</string>
-    <string name="skydive_access_detail">Add your own API key (NVIDIA NIM, Gemini, OpenRouter, Groq, OpenAI-compatible APIs, or custom) to control your phone with Nano.</string>
+    <string name="skydive_access_title">Choose how Nano runs</string>
+    <string name="skydive_access_detail">Use Nano with zero API keys (Instant Commands or Offline Local LLM), or add an optional cloud API key.</string>
     <string name="switch_account">API key &amp; model</string>
     <string name="controls_name">Nano Controls</string>
     <string name="controls_wait">Connecting to Nano Controls…</string>
@@ -9,7 +9,7 @@
     <string name="controls_hint">Tap %1$s.
 Blocked? Return to Nano.</string>
     <string name="home_credit">Open-source on-device AI assistant
-No third-party servers — uses only your API key</string>
+Works with zero API keys or optional BYOK cloud</string>
     <string name="more_options">More options</string>
     <string name="replay_setup">Replay setup</string>
     <string name="sign_out">Clear API key</string>
@@ -34,7 +34,7 @@ No third-party servers — uses only your API key</string>
     <string name="access">During a session, nano stays on your device, reads the focused window, moves the cursor, taps, swipes and edits text for you. Return to Nano and tap Stop to end control.</string>
     <string name="meet_joy">Open the foil pouch to meet Nano</string>
     <string name="greeting">"Hi, I'm Nano."</string>
-    <string name="sharing_notice">Screen capture and voice recognition stay on your device. No creator servers are contacted — commands are sent only to the AI provider API key you configure (stored encrypted on this device).</string>
+    <string name="sharing_notice">Screen capture and voice recognition stay on your device. No creator servers are contacted — Nano works locally with zero API keys. Optional cloud keys are stored encrypted on this device.</string>
     <string name="enable_controls">Turn on %1$s to let Nano use any apps you have installed.</string>
     <string name="access_help_title">Did Android block Nano?</string>
     <string name="access_help">In App info, tap ⋮ and choose

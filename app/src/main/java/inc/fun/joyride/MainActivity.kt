@@ -27,6 +27,8 @@ import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import androidx.activity.ComponentActivity
 import inc.`fun`.joyride.art.*
+import inc.`fun`.joyride.skydive.NanoForegroundAgentService
+import inc.`fun`.joyride.skydive.OnDeviceLlmBrain
 import inc.`fun`.joyride.skydive.SkydiveForeground
 import inc.`fun`.joyride.skydive.SkydiveWindows
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -35,7 +37,7 @@ class MainActivity : ComponentActivity() {
     private enum class Page { WELCOME, SIGN_IN, ACCESS, HOME }
     private val keys by lazy { NvidiaKeyStore(applicationContext) }
     private val setup by lazy { getSharedPreferences("setup", MODE_PRIVATE) }
-    private val live get() = SkydiveForeground.active != null
+    private val live get() = SkydiveForeground.active != null || NanoForegroundAgentService.active != null
     private val connected get() = SkydiveWindows.instance != null
     private val controls by lazy { ComponentName(this, SkydiveWindows::class.java) }
     private val accessGuide = AccessGuide.current()
@@ -83,7 +85,7 @@ class MainActivity : ComponentActivity() {
             live -> Page.HOME
             saved != null -> saved
             !setup.getBoolean("welcomed", false) -> Page.WELCOME
-            !keys.hasKey -> Page.SIGN_IN
+            keys.brainMode() == NvidiaKeyStore.BrainMode.CLOUD_BYOK && !keys.hasKey -> Page.SIGN_IN
             !setup.getBoolean("finished", false) -> Page.ACCESS
             else -> Page.HOME
         })
@@ -111,12 +113,12 @@ class MainActivity : ComponentActivity() {
             Page.WELCOME -> NanoSplashView(this) {
                 unwrapped = true
                 setup.edit().putBoolean("welcomed", true).apply()
-                show(if (keys.hasKey) Page.HOME else Page.SIGN_IN)
+                show(if (keys.brainMode() != NvidiaKeyStore.BrainMode.CLOUD_BYOK || keys.hasKey) Page.HOME else Page.SIGN_IN)
             }
             Page.SIGN_IN -> SetupView(this, false, ::goBack, ::promptApiKey) {}
             Page.ACCESS -> SetupView(this, true, ::goBack, ::enableAccess, ::skip)
             Page.HOME -> HomeView(this, {
-                if (live) SkydiveForeground.active?.end() else startVoice()
+                if (live) { SkydiveForeground.active?.end(); NanoForegroundAgentService.active?.stopAgent() } else startVoice()
             }, ::options) { browse(Uri.parse(keys.getKeyUrl())) }
         }
         pages.addView(screen, MATCH_PARENT, MATCH_PARENT)
@@ -153,7 +155,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun refresh() {
-        if ((page == Page.ACCESS || page == Page.HOME) && !keys.hasKey && !live) {
+        if ((page == Page.ACCESS || page == Page.HOME) && keys.brainMode() == NvidiaKeyStore.BrainMode.CLOUD_BYOK && !keys.hasKey && !live) {
             pendingStart = false
             controlsWait.deadline = 0L
             return show(Page.SIGN_IN)
@@ -268,7 +270,7 @@ class MainActivity : ComponentActivity() {
         }
 
         val baseUrlLabel = TextView(this).apply {
-            text = "Custom OpenAI-compatible Base URL:"
+            text = "Custom / Ollama Base URL:"
             textSize = 12f
             setPadding(0, dp(10), 0, dp(4))
         }
@@ -658,6 +660,14 @@ class MainActivity : ComponentActivity() {
             showAlarmTaskDialog()
             true
         }
+        options.menu.add("Brain mode & offline model").setOnMenuItemClickListener {
+            showBrainModeDialog()
+            true
+        }
+        options.menu.add("Allow background survival").setOnMenuItemClickListener {
+            NanoForegroundAgentService.requestBatteryOptimizationExemption(this)
+            true
+        }
         options.menu.add("Change your name").setOnMenuItemClickListener {
             showNameDialog(required = false)
             true
@@ -682,7 +692,7 @@ class MainActivity : ComponentActivity() {
         if (page != Page.HOME || live || pendingStart) return
         offerWidget = false
         message = ""
-        if (!keys.hasKey) return show(Page.SIGN_IN)
+        if (keys.brainMode() == NvidiaKeyStore.BrainMode.CLOUD_BYOK && !keys.hasKey) return show(Page.SIGN_IN)
         pendingStart = true
         controlsWait.begin(SystemClock.uptimeMillis())
         refresh()
@@ -691,6 +701,7 @@ class MainActivity : ComponentActivity() {
     private fun requestVoicePermissions() {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), MICROPHONE)
+        else if (keys.brainMode() != NvidiaKeyStore.BrainMode.CLOUD_BYOK) startZeroKeyAgent()
         else share()
     }
 
@@ -707,7 +718,9 @@ class MainActivity : ComponentActivity() {
     override fun onRequestPermissionsResult(code: Int, names: Array<String>, grants: IntArray) {
         super.onRequestPermissionsResult(code, names, grants)
         if (code != MICROPHONE || !pendingStart) return
-        if (grants.firstOrNull() == PackageManager.PERMISSION_GRANTED) share()
+        if (grants.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
+            if (keys.brainMode() != NvidiaKeyStore.BrainMode.CLOUD_BYOK) startZeroKeyAgent() else share()
+        }
         else {
             pendingStart = false
             message = "Allow microphone access to start a voice session."
@@ -913,4 +926,82 @@ class MainActivity : ComponentActivity() {
             visible.value?.refresh()
         }
     }
+
+    private fun startZeroKeyAgent() {
+        pendingStart = false
+        val ok = try {
+            androidx.core.content.ContextCompat.startForegroundService(
+                this,
+                Intent(this, NanoForegroundAgentService::class.java)
+                    .setAction(NanoForegroundAgentService.ACTION_START)
+            )
+            true
+        } catch (e: Exception) {
+            android.util.Log.w("nano", "Zero-key agent start failed", e)
+            false
+        }
+        message = if (ok) "Nano is listening hands-free." else "Could not start Nano. Enable Nano Controls in Accessibility."
+        refresh()
+    }
+
+    private fun showBrainModeDialog() {
+        dialog?.dismiss()
+        val modes = NvidiaKeyStore.BrainMode.entries
+        val labels = modes.map { "${it.label}\n${it.description}" }.toTypedArray()
+        val currentIdx = modes.indexOf(keys.brainMode()).coerceAtLeast(0)
+        dialog = AlertDialog.Builder(this)
+            .setTitle("Choose how Nano thinks")
+            .setSingleChoiceItems(labels, currentIdx) { d, which ->
+                val chosen = modes[which]
+                keys.saveBrainMode(chosen)
+                d.dismiss()
+                if (chosen == NvidiaKeyStore.BrainMode.OFFLINE_LOCAL_LLM) {
+                    showLocalModelDialog()
+                } else if (chosen == NvidiaKeyStore.BrainMode.CLOUD_BYOK && !keys.hasKey) {
+                    showApiKeyDialog(advanceToAccess = false)
+                } else {
+                    Toast.makeText(this, "Switched to ${chosen.label}", Toast.LENGTH_SHORT).show()
+                }
+                refresh()
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private fun showLocalModelDialog() {
+        dialog?.dismiss()
+        val installed = OnDeviceLlmBrain.listInstalledModels(this)
+        val presets = OnDeviceLlmBrain.PRESETS
+        val items = mutableListOf<String>()
+        installed.forEach { items.add("Installed: ${it.name}") }
+        presets.forEach { p -> items.add("Download: ${p.displayName} (${p.sizeHint})") }
+        dialog = AlertDialog.Builder(this)
+            .setTitle("Offline AI Models")
+            .setItems(items.toTypedArray()) { _, idx ->
+                if (idx < installed.size) {
+                    keys.saveLocalModelFile(installed[idx])
+                    Toast.makeText(this, "Selected ${installed[idx].name}", Toast.LENGTH_SHORT).show()
+                } else {
+                    val preset = presets[idx - installed.size]
+                    Toast.makeText(this, "Downloading ${preset.displayName}…", Toast.LENGTH_SHORT).show()
+                    Thread {
+                        val brain = OnDeviceLlmBrain(applicationContext)
+                        val file = kotlinx.coroutines.runBlocking {
+                            brain.downloadModel(preset.downloadUrl, preset.fileName) { }
+                        }
+                        runOnUiThread {
+                            if (file != null) {
+                                keys.saveLocalModelFile(file)
+                                Toast.makeText(this, "Ready: ${preset.displayName}", Toast.LENGTH_LONG).show()
+                            } else {
+                                Toast.makeText(this, "Download failed — check storage or network.", Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    }.start()
+                }
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
 }
