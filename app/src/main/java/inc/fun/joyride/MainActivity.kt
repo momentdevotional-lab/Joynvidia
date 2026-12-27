@@ -844,7 +844,7 @@ class MainActivity : ComponentActivity() {
                     runCatching { startActivity(sysAlarm) }
                 }
                 val formatted = String.format(java.util.Locale.getDefault(), "%02d:%02d", hour, minute)
-                Toast.makeText(this, "Scheduled "$label" for $formatted", Toast.LENGTH_LONG).show()
+                Toast.makeText(this, "Scheduled \"$label\" for $formatted", Toast.LENGTH_LONG).show()
             }
             .setNegativeButton(android.R.string.cancel, null)
             .show()
