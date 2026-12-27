@@ -659,6 +659,9 @@ internal class NvidiaAgent(
 
                     val ok = executeAction(action, actionJson)
                     if (!ok) history.add("step $step result: failed")
+                    // A launcher or lock screen is a pause, not a reason to hang up. End the command
+                    // and go back to listening instead of letting finish() close the session.
+                    if (!ok && withContext(Dispatchers.Main) { owner.idleAtSystemUi() }) break
                     // Settle for the screen to repaint after the gesture, not for the voice.
                     delay(STEP_SETTLE_MS)
                 }
@@ -756,8 +759,11 @@ internal class NvidiaAgent(
                         .put("input_window", epoch), done = {})
                 }
                 if (epoch < 0) {
-                    Log.w(TAG, "Action blocked: no controllable target window (epoch=$epoch)")
-                    MainActivity.update("Open another app — nano can't move the cursor on this screen.")
+                    // Nothing to drive on the visible screen (launcher, lock screen, system dialog).
+                    // Say so and keep the session alive so the next command still works.
+                    Log.i(TAG, "No controllable window; cursor preview only")
+                    MainActivity.update("No app to control here — speak again once an app is open.")
+                    owner.showBanner("Nothing to control here — open an app and ask again")
                     return@post done(false)
                 }
                 owner.frame(epoch, System.currentTimeMillis(), captureWidth, captureHeight)
@@ -827,7 +833,14 @@ internal class NvidiaAgent(
                         owner.dispatch("press_key", payload, done)
                     }
                     "home" -> {
+                        // "home" means the launcher. Going home used to leave no controllable window,
+                        // which ended the whole session and looked exactly like being logged out.
                         val ok = ax.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME)
+                        if (ok) {
+                            main.postDelayed({
+                                if (!closed) finish(null)
+                            }, 500L)
+                        }
                         done(ok)
                     }
                     "enter" -> {

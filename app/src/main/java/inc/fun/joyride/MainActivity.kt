@@ -709,12 +709,28 @@ class MainActivity : ComponentActivity() {
 
     override fun onActivityResult(code: Int, result: Int, data: Intent?) {
         super.onActivityResult(code, result, data)
-        if (code != SCREEN || !pendingStart) return
+        // Ignore results from any other request (mic permission, intent chooser) — treating them as
+        // a cancelled capture is what bounced the user out of an in-progress start.
+        if (code != SCREEN) return
+        if (!pendingStart) return
         pendingStart = false
         if (result == RESULT_OK && data != null && keys.hasKey && !live) {
-            if (!connected) message = getString(R.string.controls_timeout)
-            else startForegroundService(Intent(this, SkydiveForeground::class.java)
-                .putExtra("projection", data).putExtra("task", ""))
+            val activity = this
+            connected = true
+            val ok = try {
+                androidx.core.content.ContextCompat.startForegroundService(this,
+                    Intent(this, SkydiveForeground::class.java)
+                        .putExtra("projection", data).putExtra("task", ""))
+                true
+            } catch (e: Exception) {
+                android.util.Log.w("nano", "Session start failed", e)
+                false
+            }
+            if (!ok) message = "Could not start the session. Check the nano Controls accessibility service."
+        } else if (result != RESULT_OK) {
+            message = "Screen sharing was cancelled — tap Start to try again."
+        } else if (live) {
+            message = ""
         }
         refresh()
     }

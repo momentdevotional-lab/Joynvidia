@@ -1,6 +1,7 @@
 package inc.`fun`.joyride
 
 import android.content.Context
+import android.util.Log
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties.*
 import android.util.Base64
@@ -370,13 +371,28 @@ class NvidiaKeyStore(context: Context) {
 
     private fun decrypt(encoded: String?): String? {
         if (encoded.isNullOrBlank()) return null
-        return runCatching {
-            val data = Base64.decode(encoded, Base64.NO_WRAP)
-            if (data.size <= 12) return null
+        val data = runCatching { Base64.decode(encoded, Base64.NO_WRAP) }.getOrNull() ?: return null
+        if (data.size <= 12) return null
+        // One attempt with the current key, then one after rebuilding the Keystore entry. Rebuilding
+        // cannot recover an old ciphertext, but it keeps later saves working instead of failing
+        // forever behind a stale, undecryptable blob.
+        runCatching {
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, data.copyOf(12)))
             String(cipher.doFinal(data, 12, data.size - 12), Charsets.UTF_8).trim().ifEmpty { null }
-        }.getOrNull()
+        }.onSuccess { if (it != null) return it }
+        runCatching {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, key(recreate = true), GCMParameterSpec(128, data.copyOf(12)))
+            String(cipher.doFinal(data, 12, data.size - 12), Charsets.UTF_8).trim().ifEmpty { null }
+        }.onSuccess { if (it != null) return it }
+        Log.w("nano", "Stored API key could not be decrypted — ask the user to re-enter it once")
+        return null
+    }
+
+    /** Wipes only the stored ciphertext for [provider], keeping every other setting intact. */
+    private fun dropKey(provider: Provider) {
+        store.edit().remove(keyPref(provider)).apply()
     }
 
     fun save(
@@ -407,8 +423,13 @@ class NvidiaKeyStore(context: Context) {
         store.edit().putString(modelPref(provider), modelToSave).apply()
     }
 
-    fun apiKey(provider: Provider = activeProvider): String? =
-        decrypt(store.getString(keyPref(provider), null))
+    fun apiKey(provider: Provider = activeProvider): String? {
+        val blob = store.getString(keyPref(provider), null) ?: return null
+        val plain = decrypt(blob)
+        // A blob that will never decrypt is dead weight: clear it so the next save is clean.
+        if (plain == null) dropKey(provider)
+        return plain
+    }
 
     fun model(provider: Provider = activeProvider): String =
         store.getString(modelPref(provider), null)

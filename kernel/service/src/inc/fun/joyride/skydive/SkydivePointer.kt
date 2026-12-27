@@ -30,6 +30,9 @@ internal class SkydivePointer(context: Context) : FrameLayout(context) {
     private val ink = 0xff161522.toInt()
     // A visual position only. Input authorization and gesture coordinates belong to the current window.
     private var destination: PointF? = null
+    // Whether a window can be controlled right now. The cursor itself stays visible regardless:
+    // it is the only sign the session is alive, so hiding it on a transient target change made the
+    // app look dead right after start.
     private var available = false
     private var greeting: SkydiveAnnouncement? = null
     private var greetingPending = false
@@ -135,13 +138,13 @@ internal class SkydivePointer(context: Context) : FrameLayout(context) {
         prepareBubble()
         connecting = false
         greetingPending = true
-        if (!available) targetChanged(false) else showIfReady()
+        showIfReady()
     }
 
     fun finishConnecting() {
         connecting = false
         dismissGreeting()
-        if (!available) targetChanged(false)
+        showIfReady()
     }
 
     fun dismissGreeting() {
@@ -150,17 +153,14 @@ internal class SkydivePointer(context: Context) : FrameLayout(context) {
     }
 
     fun targetChanged(available: Boolean) {
+        // Only the press ring depends on a controllable window. The cursor keeps flying and keeps
+        // rocking, so the user always sees where the assistant is looking.
         this.available = available
-        pulse.animate().cancel()
-        pulse.alpha = 0f
-        if (available || connecting) {
-            showIfReady()
-        } else {
-            greeting?.dismiss()
-            cursor.animate().cancel()
-            cursor.alpha = 0f
-            stopIdle()
+        if (!available) {
+            pulse.animate().cancel()
+            pulse.alpha = 0f
         }
+        showIfReady()
     }
 
     private fun stopIdle() {
@@ -197,7 +197,7 @@ internal class SkydivePointer(context: Context) : FrameLayout(context) {
     }
 
     private fun showIfReady() {
-        if ((!available && !connecting) || width == 0 || height == 0) return
+        if (width == 0 || height == 0 || !isAttachedToWindow) return
         // Show connection status before Home is ready without enabling input.
         if (cursor.alpha == 0f) {
             val last = destination

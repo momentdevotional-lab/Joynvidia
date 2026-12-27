@@ -116,6 +116,17 @@ class SkydiveForeground : android.app.Service() {
         interruptInput()
     }
 
+    /**
+     * True when the visible screen has nothing the assistant may drive but the session is still
+     * perfectly alive (launcher, lock screen, a permission dialog). These states used to end the
+     * session, which looked like the app had logged the user out.
+     */
+    fun idleAtSystemUi(): Boolean {
+        if (active !== this) return false
+        val w = getSystemService(android.app.KeyguardManager::class.java)!!.isKeyguardLocked
+        return w || runCatching { ax.target() }.getOrNull() == null
+    }
+
     fun interruptInput() {
         generation = if (target == null) -1L else ++serial
         gesture?.cancel()
