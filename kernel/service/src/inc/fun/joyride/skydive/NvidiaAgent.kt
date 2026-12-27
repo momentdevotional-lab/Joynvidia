@@ -951,7 +951,8 @@ internal class NvidiaAgent(
                     val tx = p.optInt("x", captureWidth / 2).coerceIn(0, (captureWidth - 1).coerceAtLeast(0))
                     val ty = p.optInt("y", captureHeight / 2).coerceIn(0, (captureHeight - 1).coerceAtLeast(0))
                     owner.moveCursor(tx.toFloat(), ty.toFloat(), press = p.optBoolean("press", true), travelMs = FLIGHT_MS)
-                    return@post main.postDelayed({ done(true) }, FLIGHT_MS)
+                    main.postDelayed({ done(true) }, FLIGHT_MS)
+                    return@post Unit
                 }
 
                 // Global actions work everywhere regardless of controllable window.
