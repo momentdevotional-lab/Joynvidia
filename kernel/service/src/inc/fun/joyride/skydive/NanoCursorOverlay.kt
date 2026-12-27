@@ -26,7 +26,8 @@ import android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
 import android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
 import android.view.WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
 import android.view.WindowManager.LayoutParams.WRAP_CONTENT
-import android.view.animation.FastOutSlowInInterpolator
+import android.animation.PropertyValuesHolder
+import android.view.animation.AccelerateDecelerateInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
 import inc.`fun`.joyride.R
@@ -58,7 +59,7 @@ class NanoCursorOverlay(private val service: AccessibilityService) : AutoCloseab
     private val tipOffsetX = 2f * density
     private val tipOffsetY = 1.5f * density
 
-    private val interpolator = FastOutSlowInInterpolator()
+    private val interpolator = AccelerateDecelerateInterpolator()
     private var moveAnimator: ValueAnimator? = null
     private var attached = false
     private val currentTip = PointF(0f, 0f)
