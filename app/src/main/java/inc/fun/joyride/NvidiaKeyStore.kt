@@ -131,6 +131,51 @@ class NvidiaKeyStore(context: Context) {
         const val GET_KEY_URL = "https://build.nvidia.com/settings/api-keys"
         val PRESET_MODELS = Provider.NVIDIA.presetModels
 
+        fun candidateModels(provider: Provider, preferred: String): List<String> {
+            val cleanPreferred = preferred.trim()
+            val list = mutableListOf<String>()
+            if (cleanPreferred.isNotEmpty()) list.add(cleanPreferred)
+            for (m in provider.presetModels) {
+                if (m !in list) list.add(m)
+            }
+            return list
+        }
+
+        /**
+         * Probes the provider with the preferred model first; if autoSelectFree is enabled and
+         * the model fails with 402/404/429/5xx, automatically tries the next free/available model.
+         */
+        fun testConnectionAuto(
+            provider: Provider,
+            rawApiKey: String,
+            rawModel: String,
+            rawCustomBaseUrl: String = "",
+            autoSelectFree: Boolean = true
+        ): Triple<Boolean, String, String> {
+            val candidates = if (autoSelectFree && provider != Provider.CUSTOM) {
+                candidateModels(provider, rawModel)
+            } else {
+                listOf(rawModel.trim().ifEmpty { provider.defaultModel })
+            }
+            var lastMsg = "No models available."
+            for (m in candidates) {
+                val (ok, msg) = testConnection(provider, rawApiKey, m, rawCustomBaseUrl)
+                if (ok) {
+                    val note = if (m != rawModel.trim() && rawModel.trim().isNotEmpty()) {
+                        "Auto-selected free/working model: $m"
+                    } else {
+                        msg
+                    }
+                    return Triple(true, note, m)
+                }
+                lastMsg = msg
+                if (msg.startsWith("HTTP 401") || msg.startsWith("HTTP 403")) {
+                    return Triple(false, msg, rawModel.trim())
+                }
+            }
+            return Triple(false, lastMsg, rawModel.trim())
+        }
+
         /**
          * Performs a lightweight test request against the provider's OpenAI-compatible
          * /chat/completions endpoint. Must be called off the main thread.
@@ -374,6 +419,13 @@ class NvidiaKeyStore(context: Context) {
 
     fun baseUrl(provider: Provider = activeProvider): String =
         (if (provider == Provider.CUSTOM) customBaseUrl() else provider.baseUrl).trimEnd('/')
+
+    fun autoModelEnabled(): Boolean =
+        store.getBoolean("auto_model", true)
+
+    fun saveAutoModel(enabled: Boolean) {
+        store.edit().putBoolean("auto_model", enabled).apply()
+    }
 
     fun privacyShieldEnabled(): Boolean =
         store.getBoolean("privacy_shield", true)

@@ -78,6 +78,7 @@ internal class NvidiaAgent(
     private var isListening = false
     private var consecutiveListenErrors = 0
     private var restartListenRunnable: Runnable? = null
+    private var listenWatchdogRunnable: Runnable? = null
 
     private var tts: TextToSpeech? = null
     @Volatile private var ttsReady = false
@@ -482,10 +483,22 @@ internal class NvidiaAgent(
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1800L)
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1200L)
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 1500L)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
         }
         runCatching {
             sr.startListening(intent)
             isListening = true
+            listenWatchdogRunnable?.let { main.removeCallbacks(it) }
+            val wd = Runnable {
+                if (isListening && !closed && !muted && !runningTask && !speaking) {
+                    Log.w(TAG, "SpeechRecognizer watchdog reset")
+                    isListening = false
+                    setupSpeechRecognizer()
+                    scheduleListen(400L)
+                }
+            }
+            listenWatchdogRunnable = wd
+            main.postDelayed(wd, 12_000L)
         }.onFailure {
             isListening = false
             Log.w(TAG, "startListening failed", it)
@@ -495,6 +508,8 @@ internal class NvidiaAgent(
     private fun stopListening() {
         restartListenRunnable?.let { main.removeCallbacks(it) }
         restartListenRunnable = null
+        listenWatchdogRunnable?.let { main.removeCallbacks(it) }
+        listenWatchdogRunnable = null
         if (isListening) {
             isListening = false
             runCatching { recognizer?.cancel() }
@@ -506,6 +521,7 @@ internal class NvidiaAgent(
         runningTask = true
         stopListening()
         MainActivity.update("Working: $goal")
+        showLabel("Heard: ${goal.take(60)}")
 
         currentJob = scope.launch {
             val history = mutableListOf<String>()
@@ -587,6 +603,7 @@ internal class NvidiaAgent(
                 Log.w(TAG, "Command loop error", e)
                 val friendly = e.message?.take(120) ?: "unknown error"
                 MainActivity.update("Error: $friendly")
+                showLabel("Error: ${friendly.take(80)}")
                 speakAndWait("Sorry, I hit an error: $friendly")
             } finally {
                 runningTask = false
@@ -623,14 +640,7 @@ internal class NvidiaAgent(
 
     private fun showLabel(text: String) {
         main.post {
-            owner.observe()
-            val epoch = owner.generation
-            if (epoch < 0 || captureWidth <= 0 || captureHeight <= 0) return@post
-            owner.frame(epoch, System.currentTimeMillis(), captureWidth, captureHeight)
-            val params = JSONObject()
-                .put("text", text)
-                .put("input_window", epoch)
-            owner.dispatch("skydive_label", params) {}
+            if (!closed) owner.showBanner(text)
         }
     }
 
@@ -860,9 +870,14 @@ internal class NvidiaAgent(
         val provider = keyStore.activeProvider
         val apiKey = keyStore.apiKey(provider) ?: return null
         val baseUrl = keyStore.baseUrl(provider)
-        val model = keyStore.model(provider)
-        if (baseUrl.isBlank() || model.isBlank()) {
+        val initialModel = keyStore.model(provider)
+        if (baseUrl.isBlank() || initialModel.isBlank()) {
             throw IllegalStateException("Configure Base URL and Model for ${provider.displayName}.")
+        }
+        val candidates = if (keyStore.autoModelEnabled() && provider != NvidiaKeyStore.Provider.CUSTOM) {
+            NvidiaKeyStore.candidateModels(provider, initialModel)
+        } else {
+            listOf(initialModel)
         }
 
         val systemPrompt = """
@@ -907,73 +922,83 @@ internal class NvidiaAgent(
             )
         }
 
-        val body = JSONObject()
-            .put("model", model)
-            .put("temperature", 0.2)
-            .put("max_tokens", MAX_TOKENS)
-            .put(
-                "messages",
-                JSONArray()
-                    .put(JSONObject().put("role", "system").put("content", systemPrompt))
-                    .put(JSONObject().put("role", "user").put("content", content))
-            )
-        // Request zero data retention / no training where supported by the provider API.
-        when (provider) {
-            NvidiaKeyStore.Provider.OPENROUTER -> {
-                body.put("provider", JSONObject().put("data_collection", "deny"))
-            }
-            NvidiaKeyStore.Provider.OPENAI -> {
-                body.put("store", false)
-            }
-            else -> Unit
-        }
-
         var lastError: Exception? = null
         val endpoint = "$baseUrl/chat/completions"
-
-        for (attempt in 0..2) {
+        for (model in candidates) {
             if (closed) return null
-            val conn = (URL(endpoint).openConnection() as HttpsURLConnection).apply {
-                requestMethod = "POST"
-                connectTimeout = CONNECT_TIMEOUT_MS
-                readTimeout = READ_TIMEOUT_MS
-                doOutput = true
-                setRequestProperty("Authorization", "Bearer $apiKey")
-                setRequestProperty("Content-Type", "application/json")
-                setRequestProperty("Accept", "application/json")
-                if (provider == NvidiaKeyStore.Provider.OPENROUTER) {
-                    setRequestProperty("X-Title", "nano")
+            val body = JSONObject()
+                .put("model", model)
+                .put("temperature", 0.2)
+                .put("max_tokens", MAX_TOKENS)
+                .put(
+                    "messages",
+                    JSONArray()
+                        .put(JSONObject().put("role", "system").put("content", systemPrompt))
+                        .put(JSONObject().put("role", "user").put("content", content))
+                )
+            // Request zero data retention / no training where supported by the provider API.
+            when (provider) {
+                NvidiaKeyStore.Provider.OPENROUTER -> {
+                    body.put("provider", JSONObject().put("data_collection", "deny"))
+                }
+                NvidiaKeyStore.Provider.OPENAI -> {
+                    body.put("store", false)
+                }
+                else -> Unit
+            }
+    
+    
+            for (attempt in 0..2) {
+                if (closed) return null
+                val conn = (URL(endpoint).openConnection() as HttpsURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = CONNECT_TIMEOUT_MS
+                    readTimeout = READ_TIMEOUT_MS
+                    doOutput = true
+                    setRequestProperty("Authorization", "Bearer $apiKey")
+                    setRequestProperty("Content-Type", "application/json")
+                    setRequestProperty("Accept", "application/json")
+                    if (provider == NvidiaKeyStore.Provider.OPENROUTER) {
+                        setRequestProperty("X-Title", "nano")
+                    }
+                }
+                try {
+                    conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+                    val code = conn.responseCode
+                    if (code == 429 || code in 500..599) {
+                        val errText = conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                        lastError = IllegalStateException("${provider.displayName} HTTP $code: ${NvidiaKeyStore.extractErrorMessage(errText)}")
+                        Thread.sleep(900L * (attempt + 1))
+                        continue
+                    }
+                    if (code !in 200..299) {
+                        val errText = conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                        val detail = NvidiaKeyStore.extractErrorMessage(errText)
+                        Log.w(TAG, "${provider.displayName} error $code: $detail")
+                        // Do not retry auth/model/bad-request errors (400, 401, 403, 404).
+                        if (code == 401 || code == 403) throw NonRetryableApiException("${provider.displayName} HTTP $code: $detail")
+                        lastError = IllegalStateException("${provider.displayName} HTTP $code ($model): $detail")
+                        break
+                    }
+                    val raw = conn.inputStream.bufferedReader().use { it.readText() }
+                    val reply = extractAssistantText(raw)
+                    if (model != initialModel) {
+                            keyStore.saveModel(model, provider)
+                            showLabel("Switched to free model: ${model.substringAfterLast('/')}")
+                        }
+                        return extractJsonObject(reply)
+                } catch (e: NonRetryableApiException) {
+                    throw e
+                } catch (e: Exception) {
+                    lastError = e
+                    if (attempt < 2) Thread.sleep(700L * (attempt + 1))
+                } finally {
+                    conn.disconnect()
                 }
             }
-            try {
-                conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
-                val code = conn.responseCode
-                if (code == 429 || code in 500..599) {
-                    val errText = conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
-                    lastError = IllegalStateException("${provider.displayName} HTTP $code: ${NvidiaKeyStore.extractErrorMessage(errText)}")
-                    Thread.sleep(900L * (attempt + 1))
-                    continue
-                }
-                if (code !in 200..299) {
-                    val errText = conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
-                    val detail = NvidiaKeyStore.extractErrorMessage(errText)
-                    Log.w(TAG, "${provider.displayName} error $code: $detail")
-                    // Do not retry auth/model/bad-request errors (400, 401, 403, 404).
-                    throw NonRetryableApiException("${provider.displayName} HTTP $code: $detail")
-                }
-                val raw = conn.inputStream.bufferedReader().use { it.readText() }
-                val reply = extractAssistantText(raw)
-                return extractJsonObject(reply)
-            } catch (e: NonRetryableApiException) {
-                throw e
-            } catch (e: Exception) {
-                lastError = e
-                if (attempt < 2) Thread.sleep(700L * (attempt + 1))
-            } finally {
-                conn.disconnect()
-            }
+            continue
         }
-        throw lastError ?: IllegalStateException("${provider.displayName} API call failed")
+        throw lastError ?: IllegalStateException("${provider.displayName} API call failed on all available models")
     }
 
     private class NonRetryableApiException(message: String) : IllegalStateException(message)

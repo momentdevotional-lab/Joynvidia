@@ -305,6 +305,12 @@ class MainActivity : ComponentActivity() {
             setSelection(voiceGenders.indexOf(keys.voiceGender()).coerceAtLeast(0))
         }
 
+        val autoModelCheck = CheckBox(this).apply {
+            text = "Auto-select free available model if current fails"
+            textSize = 12f
+            isChecked = keys.autoModelEnabled()
+        }
+
         val privacyCheck = CheckBox(this).apply {
             text = "Privacy Shield (redact personal data & block sensitive apps)"
             textSize = 12f
@@ -397,10 +403,22 @@ class MainActivity : ComponentActivity() {
             statusText.text = "Checking ${providerSnapshot.displayName}…"
 
             Thread {
-                val (ok, detail) = NvidiaKeyStore.testConnection(providerSnapshot, enteredKey, chosenModel, customUrl)
+                val autoFree = autoModelCheck.isChecked
+                val (ok, detail, workingModel) = NvidiaKeyStore.testConnectionAuto(
+                    providerSnapshot, enteredKey, chosenModel, customUrl, autoFree
+                )
                 main.post {
                     testButton.isEnabled = true
                     testButton.text = "Test API key"
+                    if (ok && workingModel.isNotEmpty() && workingModel != chosenModel) {
+                        val idx = providerSnapshot.presetModels.indexOf(workingModel)
+                        if (idx >= 0 && modelSpinner.visibility == View.VISIBLE) {
+                            modelSpinner.setSelection(idx)
+                            customModel.setText("")
+                        } else {
+                            customModel.setText(workingModel)
+                        }
+                    }
                     statusText.setTextColor(if (ok) Color.rgb(0, 128, 0) else Color.rgb(190, 0, 0))
                     statusText.text = detail
                 }
@@ -417,6 +435,7 @@ class MainActivity : ComponentActivity() {
         layout.addView(modelLabel)
         layout.addView(modelSpinner)
         layout.addView(customModel)
+        layout.addView(autoModelCheck)
         layout.addView(voiceLabel)
         layout.addView(voiceSpinner)
         layout.addView(privacyCheck)
@@ -448,6 +467,7 @@ class MainActivity : ComponentActivity() {
                 }
                 val chosenVoice = voiceGenders.getOrElse(voiceSpinner.selectedItemPosition) { NvidiaKeyStore.VoiceGender.AUTO }
                 keys.saveVoiceGender(chosenVoice)
+                keys.saveAutoModel(autoModelCheck.isChecked)
                 keys.savePrivacyShield(privacyCheck.isChecked)
                 keys.saveSendScreenshots(screenshotCheck.isChecked)
                 keys.save(enteredKey, chosenModel, selectedProvider, customUrl)

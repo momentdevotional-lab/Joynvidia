@@ -88,6 +88,8 @@ class SkydiveForeground : android.app.Service() {
         Log.i("nano", "nano agent connected in ${SystemClock.elapsedRealtime()-start} ms")
     }
 
+    internal fun showBanner(text: String): Boolean = controls?.announce(text) == true
+
     internal fun setMicrophoneMuted(value: Boolean) {
         if (active === this) agent?.setMuted(value)
     }
