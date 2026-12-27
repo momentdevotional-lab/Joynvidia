@@ -60,12 +60,14 @@ class NvidiaKeyStore(context: Context) {
             baseUrl = "https://generativelanguage.googleapis.com/v1beta/openai",
             getKeyUrl = "https://aistudio.google.com/apikey",
             keyHint = "AIza...",
-            defaultModel = "gemini-2.5-flash",
+            // flash-lite answers in roughly half the time of 2.5-flash on a screen-image prompt,
+            // with a free tier on the same key.
+            defaultModel = "gemini-2.5-flash-lite",
             presetModels = listOf(
-                "gemini-2.5-flash",
-                "gemini-2.5-pro",
                 "gemini-2.5-flash-lite",
-                "gemini-2.0-flash"
+                "gemini-2.5-flash",
+                "gemini-2.0-flash",
+                "gemini-2.5-pro"
             )
         ),
         OPENROUTER(
@@ -446,6 +448,27 @@ class NvidiaKeyStore(context: Context) {
 
     fun saveVoiceGender(gender: VoiceGender) {
         store.edit().putString("voice_gender", gender.id).apply()
+    }
+
+    /** Speech engine: "system" (Android TTS) or "offline" (bundled Kokoro, no network). */
+    fun ttsEngine(): String = store.getString("tts_engine", "system").orEmpty()
+
+    fun saveTtsEngine(engine: String) {
+        store.edit().putString("tts_engine", engine).apply()
+    }
+
+    fun offlineVoice(): String =
+        store.getString("offline_voice", "af_heart").orEmpty().ifEmpty { "af_heart" }
+
+    fun saveOfflineVoice(voice: String) {
+        store.edit().putString("offline_voice", voice).apply()
+    }
+
+    /** 0..1 where .5 is normal pace. Only the offline engine uses it. */
+    fun voiceSpeed(): Float = store.getFloat("voice_speed", .5f)
+
+    fun saveVoiceSpeed(speed: Float) {
+        store.edit().putFloat("voice_speed", speed.coerceIn(0f, 1f)).apply()
     }
 
     fun getKeyUrl(provider: Provider = activeProvider): String = provider.getKeyUrl

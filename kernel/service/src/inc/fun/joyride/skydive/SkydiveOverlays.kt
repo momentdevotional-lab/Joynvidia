@@ -55,8 +55,8 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
         return ink.add(params, width, height).also { if (it) pointer.dismissGreeting() }
     }
 
-    fun point(x: Float, y: Float, press: Boolean, travelMs: Long = 280) {
-        pointer.point(x, y, press, travelMs)
+    fun point(x: Float, y: Float, press: Boolean, travelMs: Long = 280, longPress: Boolean = false) {
+        pointer.point(x, y, press, travelMs, longPress)
     }
 
     fun targetChanged(available: Boolean) {

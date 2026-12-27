@@ -57,9 +57,14 @@ internal class NvidiaAgent(
         private const val CONNECT_TIMEOUT_MS = 15_000
         private const val READ_TIMEOUT_MS = 45_000
         private const val ECHO_GUARD_MS = 350L
-        private const val CAPTURE_WAIT_MS = 320L
+        private const val CAPTURE_WAIT_MS = 450L
         private const val MAX_TOKENS = 1024
         private const val MAX_TTS_WAIT_MS = 12_000L
+        /** How long the cursor takes to fly to a target before the press is injected. */
+        private const val FLIGHT_MS = 420L
+        /** Post-gesture settle before the next screenshot; long enough for a list to scroll, short
+         *  enough not to dominate the round trip. */
+        private const val STEP_SETTLE_MS = 420L
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -81,6 +86,7 @@ internal class NvidiaAgent(
     private var listenWatchdogRunnable: Runnable? = null
 
     private var tts: TextToSpeech? = null
+    private var offlineTts: KokoroTts? = null
     @Volatile private var ttsReady = false
     private var pendingSpeech: Pair<String, (() -> Unit)?>? = null
     private var activeFocusRequest: AudioFocusRequest? = null
@@ -141,6 +147,7 @@ internal class NvidiaAgent(
         runningTask = false
         main.post {
             runCatching { tts?.stop() }
+            runCatching { offlineTts?.stop() }
             speaking = false
             abandonAudioFocus()
         }
@@ -195,6 +202,29 @@ internal class NvidiaAgent(
     }
 
     private fun setupTts() {
+        if (keyStore.ttsEngine() == "offline") {
+            val engine = KokoroTts(owner)
+            offlineTts = engine
+            // Session + 90 MB model load off the main thread; speech queued meanwhile is replayed
+            // by the callback in speak().
+            scope.launch {
+                val ok = engine.ensureLoaded(keyStore.offlineVoice())
+                main.post {
+                    if (closed) return@post
+                    if (!ok) {
+                        Log.w(TAG, "Kokoro unavailable, falling back to system TTS")
+                        offlineTts = null
+                        setupTts()
+                        return@post
+                    }
+                    ttsReady = true
+                    val queued = pendingSpeech
+                    pendingSpeech = null
+                    if (queued != null) speak(queued.first, queued.second)
+                }
+            }
+            return
+        }
         tts = TextToSpeech(owner) { status ->
             main.post {
                 if (closed) return@post
@@ -322,6 +352,35 @@ internal class NvidiaAgent(
         val clean = text.trim().replace(Regex("\\s+"), " ")
         if (closed || clean.isEmpty()) {
             onDone?.invoke()
+            return
+        }
+        val offline = offlineTts
+        if (offline != null) {
+            if (!ttsReady) {
+                pendingSpeech = clean to onDone
+                return
+            }
+            // The microphone is paused before synthesis so the offline model never competes with
+            // recognition for CPU, and speaking stays true until the audio has drained.
+            main.post {
+                if (closed) {
+                    onDone?.invoke()
+                    return@post
+                }
+                stopListening()
+                speaking = true
+                var finished = false
+                val complete: (Boolean) -> Unit = { spoken ->
+                    if (!finished) {
+                        finished = true
+                        speaking = false
+                        if (!spoken && offlineTts === offline) runCatching { offline.close() }
+                        onDone?.invoke()
+                    }
+                }
+                main.postDelayed({ if (!finished) complete(true) }, MAX_TTS_WAIT_MS)
+                offline.speak(clean, keyStore.voiceSpeed(), complete)
+            }
             return
         }
         main.post {
@@ -536,7 +595,10 @@ internal class NvidiaAgent(
                     val activePkg = withContext(Dispatchers.Main) { runCatching { ax.target()?.app }.getOrNull() }
                     val blockShot = !keyStore.sendScreenshotsEnabled() ||
                         (privacyOn && NvidiaKeyStore.isSensitivePackage(activePkg))
-                    val frameJpeg = if (blockShot) null else captureScreenshotBase64()
+                    // Prewarm starts the capture a beat before it is needed; retry an empty one so a
+                    // single dropped frame does not cost the user a whole model round trip.
+                    val frameJpeg = if (blockShot) null else
+                        (captureScreenshotBase64() ?: captureScreenshotBase64())
                     val uiTree = dumpUiElements()
                     val screenW = captureWidth
                     val screenH = captureHeight
@@ -586,16 +648,19 @@ internal class NvidiaAgent(
                         continue
                     }
 
-                    // Speak brief status feedback on actions so the AI talks back for every command.
+                    // Speak status feedback without waiting for it. Each utterance used to block the
+                    // loop for its whole playback (several seconds per step), which is what made
+                    // answers feel slow. Speech still runs through speak(), which pauses the mic.
                     val spokenStep = say.ifEmpty { defaultSpokenStep(action, actionJson) }
-                    if (spokenStep.isNotEmpty() && spokenStep != lastSpoken && step <= 3) {
+                    if (spokenStep.isNotEmpty() && spokenStep != lastSpoken && step <= 2) {
                         lastSpoken = spokenStep
-                        speakAndWait(spokenStep)
+                        speak(spokenStep)
                     }
 
                     val ok = executeAction(action, actionJson)
                     if (!ok) history.add("step $step result: failed")
-                    delay(650)
+                    // Settle for the screen to repaint after the gesture, not for the voice.
+                    delay(STEP_SETTLE_MS)
                 }
             } catch (_: CancellationException) {
                 // Cancelled cleanly.
@@ -644,6 +709,29 @@ internal class NvidiaAgent(
         }
     }
 
+    /** Blocks a gesture whose window changed since the model was asked, and says why. */
+    private fun canInject(): Boolean {
+        if (owner.generation >= 0) return true
+        Log.w(TAG, "Gesture refused: target window changed or gone")
+        MainActivity.update("nano lost the window it was working in — open another app and repeat.")
+        return false
+    }
+
+    /** Screen pixels for the action's target, used to fly the cursor before anything is injected. */
+    private fun screenPoint(action: String, p: JSONObject): Pair<Float, Float>? {
+        if (captureWidth <= 0 || captureHeight <= 0) return null
+        fun at(x: Int, y: Int) = Pair(
+            x.coerceIn(0, captureWidth - 1).toFloat(),
+            y.coerceIn(0, captureHeight - 1).toFloat()
+        )
+        return when (action) {
+            "tap", "click", "long_press" -> at(p.optInt("x", 0), p.optInt("y", 0))
+            "swipe", "drag" -> if (p.has("to_x")) at(p.optInt("to_x"), p.optInt("to_y")) else null
+            "scroll" -> at(captureWidth / 2, captureHeight / 2)
+            else -> null
+        }
+    }
+
     private suspend fun executeAction(action: String, p: JSONObject): Boolean =
         suspendCancellableCoroutine { cont ->
             main.post {
@@ -654,7 +742,20 @@ internal class NvidiaAgent(
                 val done: (Boolean) -> Unit = { ok ->
                     if (cont.isActive) cont.resume(ok)
                 }
-                if (epoch < 0 || captureWidth <= 0 || captureHeight <= 0) {
+                if (captureWidth <= 0 || captureHeight <= 0) {
+                    Log.w(TAG, "Action skipped: no frame dimensions yet")
+                    return@post done(false)
+                }
+                // Show where the action will land even when the touch itself is refused below.
+                // A dead arrow told the user nothing; a flying one tells them the app understood.
+                val preview = screenPoint(action, p)
+                if (preview != null) {
+                    owner.dispatch("skydive_cursor", JSONObject()
+                        .put("x", preview.first)
+                        .put("y", preview.second)
+                        .put("input_window", epoch), done = {})
+                }
+                if (epoch < 0) {
                     Log.w(TAG, "Action blocked: no controllable target window (epoch=$epoch)")
                     MainActivity.update("Open another app — nano can't move the cursor on this screen.")
                     return@post done(false)
@@ -664,28 +765,19 @@ internal class NvidiaAgent(
                     "tap", "click" -> {
                         val tx = p.optInt("x", 0).coerceIn(0, captureWidth - 1)
                         val ty = p.optInt("y", 0).coerceIn(0, captureHeight - 1)
-                        val cursorPayload = JSONObject()
-                            .put("x", tx)
-                            .put("y", ty)
-                            .put("input_window", epoch)
-                        owner.dispatch("skydive_cursor", cursorPayload) {}
                         main.postDelayed({
                             val tapPayload = JSONObject()
                                 .put("x", tx)
                                 .put("y", ty)
                                 .put("input_window", owner.generation)
                             owner.frame(owner.generation, System.currentTimeMillis(), captureWidth, captureHeight)
+                            canInject()
                             owner.dispatch("click", tapPayload, done)
-                        }, 280L)
+                        }, FLIGHT_MS)
                     }
                     "long_press" -> {
                         val tx = p.optInt("x", 0).coerceIn(0, captureWidth - 1)
                         val ty = p.optInt("y", 0).coerceIn(0, captureHeight - 1)
-                        val cursorPayload = JSONObject()
-                            .put("x", tx)
-                            .put("y", ty)
-                            .put("input_window", epoch)
-                        owner.dispatch("skydive_cursor", cursorPayload) {}
                         main.postDelayed({
                             val pressPayload = JSONObject()
                                 .put("x", tx)
@@ -693,10 +785,12 @@ internal class NvidiaAgent(
                                 .put("mouse_button", "right")
                                 .put("input_window", owner.generation)
                             owner.frame(owner.generation, System.currentTimeMillis(), captureWidth, captureHeight)
+                            canInject()
                             owner.dispatch("click", pressPayload, done)
-                        }, 280L)
+                        }, FLIGHT_MS)
                     }
                     "swipe", "drag" -> {
+                        if (!canInject()) return@post done(false)
                         val payload = JSONObject()
                             .put("from_x", p.optInt("from_x", p.optInt("x", 0)))
                             .put("from_y", p.optInt("from_y", p.optInt("y", 0)))
@@ -902,7 +996,9 @@ internal class NvidiaAgent(
 
         val privacyOn = keyStore.privacyShieldEnabled()
         val safeGoal = if (privacyOn) NvidiaKeyStore.redactPii(goal) else goal
-        val safeHistory = if (privacyOn) history.takeLast(4).map { NvidiaKeyStore.redactPii(it) } else history.takeLast(4)
+        // Three steps of history is enough context to avoid repeating an action, and every saved
+        // token shortens time-to-first-token on the phone.
+        val safeHistory = if (privacyOn) history.takeLast(3).map { NvidiaKeyStore.redactPii(it) } else history.takeLast(3)
         val userText = buildString {
             appendLine("User command: $safeGoal")
             appendLine("Step: $step / $maxSteps")
@@ -1058,6 +1154,8 @@ internal class NvidiaAgent(
             recognizer = null
             runCatching { tts?.stop(); tts?.shutdown() }
             tts = null
+            runCatching { offlineTts?.close() }
+            offlineTts = null
             runCatching { virtualDisplay?.surface = null; virtualDisplay?.release() }
             virtualDisplay = null
             runCatching { imageReader?.close() }

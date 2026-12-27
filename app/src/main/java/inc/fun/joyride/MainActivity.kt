@@ -311,6 +311,72 @@ class MainActivity : ComponentActivity() {
             isChecked = keys.autoModelEnabled()
         }
 
+        // Offline speech: the bundled Kokoro model needs a one-time download, then speaks with
+        // no network at all. The switch is only offered when the weights are actually installed.
+        val engineLabel = TextView(this).apply {
+            text = "Speech engine:"
+            textSize = 13f
+            setPadding(0, dp(12), 0, dp(4))
+        }
+        val engines = listOf("system" to "System voice (Android TTS)", "offline" to "Offline (Kokoro, no network)")
+        val engineSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(
+                this@MainActivity,
+                android.R.layout.simple_spinner_dropdown_item,
+                engines.map { it.second }
+            )
+            setSelection(engines.indexOfFirst { it.first == keys.ttsEngine() }.coerceAtLeast(0))
+        }
+        val offlineVoices = listOf("af_heart", "af_bella", "am_michael", "am_fenrir", "bf_emma", "bm_george")
+        val offlineVoiceSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(
+                this@MainActivity,
+                android.R.layout.simple_spinner_dropdown_item,
+                offlineVoices.map { it.replace('_', ' ') }
+            )
+            setSelection(offlineVoices.indexOf(keys.offlineVoice()).coerceAtLeast(0))
+        }
+        val speechRateLabel = TextView(this).apply {
+            text = "Speech pace: 1.0x"
+            textSize = 12f
+        }
+        val speechRate = android.widget.SeekBar(this).apply {
+            max = 100
+            progress = (keys.voiceSpeed() * 100).toInt()
+            setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(bar: android.widget.SeekBar?, value: Int, fromUser: Boolean) {
+                    speechRateLabel.text = "Speech pace: %.1fx".format(0.6f + value / 100f * 1.2f)
+                }
+                override fun onStartTrackingTouch(bar: android.widget.SeekBar?) {}
+                override fun onStopTrackingTouch(bar: android.widget.SeekBar?) {}
+            })
+        }
+        speechRateLabel.text = "Speech pace: %.1fx".format(0.6f + speechRate.progress / 100f * 1.2f)
+        val downloadButton = Button(this).apply {
+            val installed = inc.`fun`.joyride.skydive.KokoroTts.installed(
+                this@MainActivity, keys.offlineVoice()
+            )
+            text = if (installed) "Offline voice installed" else "Download offline voice (90 MB)"
+            isEnabled = !installed
+            setOnClickListener {
+                isEnabled = false
+                text = "Downloading…"
+                Thread {
+                    val ok = inc.`fun`.joyride.skydive.KokoroTts.download(
+                        this@MainActivity, keys.offlineVoice()
+                    ) { p, msg ->
+                        runOnUiThread {
+                            text = if (p >= 1f) msg else "$msg ${(p * 100).toInt()}%"
+                        }
+                    }
+                    runOnUiThread {
+                        text = if (ok) "Offline voice installed" else "Download failed — tap to retry"
+                        isEnabled = !ok
+                    }
+                }.start()
+            }
+        }
+
         val privacyCheck = CheckBox(this).apply {
             text = "Privacy Shield (redact personal data & block sensitive apps)"
             textSize = 12f
@@ -438,6 +504,12 @@ class MainActivity : ComponentActivity() {
         layout.addView(autoModelCheck)
         layout.addView(voiceLabel)
         layout.addView(voiceSpinner)
+        layout.addView(engineLabel)
+        layout.addView(engineSpinner)
+        layout.addView(offlineVoiceSpinner)
+        layout.addView(speechRateLabel)
+        layout.addView(speechRate)
+        layout.addView(downloadButton)
         layout.addView(privacyCheck)
         layout.addView(screenshotCheck)
         layout.addView(privacyNote)
@@ -467,6 +539,9 @@ class MainActivity : ComponentActivity() {
                 }
                 val chosenVoice = voiceGenders.getOrElse(voiceSpinner.selectedItemPosition) { NvidiaKeyStore.VoiceGender.AUTO }
                 keys.saveVoiceGender(chosenVoice)
+                keys.saveTtsEngine(engines.getOrElse(engineSpinner.selectedItemPosition) { "system" }.first)
+                keys.saveOfflineVoice(offlineVoices.getOrElse(offlineVoiceSpinner.selectedItemPosition) { "af_heart" })
+                keys.saveVoiceSpeed(speechRate.progress / 100f)
                 keys.saveAutoModel(autoModelCheck.isChecked)
                 keys.savePrivacyShield(privacyCheck.isChecked)
                 keys.saveSendScreenshots(screenshotCheck.isChecked)

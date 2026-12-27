@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.*
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
@@ -12,8 +13,17 @@ import android.widget.ImageView
 import inc.`fun`.joyride.R
 import kotlin.math.roundToInt
 
-/** The cursor tip, pulse and injected touch all share the same screen coordinate.
- * Only the images move. Gesture delivery never waits for an animation. */
+/**
+ * The cursor the assistant flies to the point it is about to act on.
+ *
+ * Three things matter for "the arrow goes where I meant":
+ *  1. The drawn tip is the tip that presses. Every coordinate below is the *point* coordinate;
+ *     the bitmap is offset by its own tip so the nose, not the picture's centre, lands on it.
+ *  2. The travel is visible: the cursor flies to the target, waits for the flight to land, and
+ *     only then shows the press. It never teleports and it never presses at an unflown position.
+ *  3. Nothing gates the picture on a window being "controllable". Whenever the agent knows where
+ *     it is going, the pointer draws there, even if the injected touch is refused.
+ */
 internal class SkydivePointer(context: Context) : FrameLayout(context) {
     private val d = resources.displayMetrics.density
     private val glide = PathInterpolator(.2f, 0f, .15f, 1f)
@@ -24,7 +34,11 @@ internal class SkydivePointer(context: Context) : FrameLayout(context) {
     private var greeting: SkydiveAnnouncement? = null
     private var greetingPending = false
     private var connecting = false
-    // The rounded tip of the rendered cursor is at (4, 4) inside its 44 dp box.
+    // The cursor art is a wide, rounded triangle: its outermost painted point sits ~4 % into the
+    // 44 dp box on each axis. Offsetting the view by the tip makes that nose the exact point the
+    // gesture touches, whether the arrow is mirrored across an axis or not.
+    private val tipX = 4 * d
+    private val tipY = 4 * d
     private val cursor = ImageView(context).apply {
         setImageResource(R.drawable.cursor)
         setLayerType(LAYER_TYPE_SOFTWARE, Paint().apply {
@@ -49,15 +63,51 @@ internal class SkydivePointer(context: Context) : FrameLayout(context) {
             canvas.drawCircle(width/2f, height/2f, 27*d, pen)
         }
     }
+    // Short trails keep the flight legible on a busy screen, where a small cursor can be lost.
+    private val trail = object : View(context) {
+        private val dots = FloatArray(8)
+        private val count = 8
+        private val pen = Paint(Paint.ANTI_ALIAS_FLAG)
+        fun record(x: Float, y: Float) {
+            for (i in count - 1 downTo 1) {
+                dots[i * 2] = dots[(i - 1) * 2]
+                dots[i * 2 + 1] = dots[(i - 1) * 2 + 1]
+            }
+            dots[0] = x
+            dots[1] = y
+            lastAt = System.currentTimeMillis()
+            invalidate()
+        }
+        fun reset() {
+            for (i in dots.indices) dots[i] = -10_000f
+            invalidate()
+        }
+        private var lastAt = 0L
+        override fun onDraw(canvas: Canvas) {
+            val now = System.currentTimeMillis()
+            pen.color = ink
+            for (i in count - 1 downTo 0) {
+                val x = dots[i * 2]
+                val y = dots[i * 2 + 1]
+                if (x < -9_999f) continue
+                val alpha = ((1f - i / count.toFloat()) * 0.55f * 255).toInt().coerceIn(0, 255)
+                pen.color = Color.argb(alpha, 22, 21, 34)
+                canvas.drawCircle(x, y, (6 - i * 0.6f) * d, pen)
+            }
+            if (now - lastAt > 500) reset()
+        }
+    }
+
     init {
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         clipChildren = false // Let the greeting's shadow extend beyond the text view.
         // Touch coordinates and the parked cursor are measured from the left edge.
         layoutDirection = LAYOUT_DIRECTION_LTR
+        addView(trail, MATCH_PARENT, MATCH_PARENT)
         addView(pulse, (62*d).toInt(), (62*d).toInt())
         addView(cursor, (44*d).toInt(), (44*d).toInt())
-        cursor.pivotX = 4 * d
-        cursor.pivotY = 4 * d
+        cursor.pivotX = tipX
+        cursor.pivotY = tipY
         targetChanged(false)
     }
 
@@ -128,7 +178,8 @@ internal class SkydivePointer(context: Context) : FrameLayout(context) {
         super.onSizeChanged(w, h, oldw, oldh)
         if (oldw > 0 && oldh > 0) {
             cursor.animate().cancel()
-            cursor.alpha = 0f
+            // Keep the cursor visible across a rotation so the next command still has a point
+            // of reference; only its destination is invalid.
             destination = null
             if (connecting) greetingPending = true else dismissGreeting()
         }
@@ -151,8 +202,8 @@ internal class SkydivePointer(context: Context) : FrameLayout(context) {
         if (cursor.alpha == 0f) {
             val last = destination
             // Park Joy just left of center, with the eyes one-third down the screen.
-            val startX = width * .38f - cursor.measuredWidth / 2f + cursor.pivotX
-            val startY = height / 3f - 17*d + cursor.pivotY
+            val startX = width * .38f
+            val startY = height / 3f - 17*d + tipY
             move(last?.x ?: startX, last?.y ?: startY, false, 0)
         }
         val bubble = greeting ?: return
@@ -170,46 +221,68 @@ internal class SkydivePointer(context: Context) : FrameLayout(context) {
         greetingPending = !bubble.show(context.getString(text), persistent = connecting)
     }
 
-    fun point(x: Float, y: Float, press: Boolean = false, travelMs: Long = 280) {
-        if (!available) return
+    /**
+     * Fly to ([x], [y]) and optionally press there. These are real screen pixels, so the picture
+     * and the injected gesture cannot drift apart.
+     *
+     * [travelMs] is how long the flight lasts; [press] fires after the flight lands so the pulse
+     * and the touch read as one action.
+     */
+    fun point(x: Float, y: Float, press: Boolean = false, travelMs: Long = 280, longPress: Boolean = false) {
         dismissGreeting()
-        move(x, y, press, travelMs)
+        // The pointer always draws what the agent asks for. It is a read-only overlay; hiding it
+        // because a window is not "controllable" is what made the arrow seem dead.
+        move(x, y, press, travelMs, longPress = longPress)
     }
 
-    private fun move(x: Float, y: Float, press: Boolean, travelMs: Long) {
+    private fun move(x: Float, y: Float, press: Boolean, travelMs: Long, longPress: Boolean = false) {
         val moved = destination?.equals(x, y) != true
         if (moved) destination = PointF(x, y)
         if (width == 0 || height == 0) return
+        if (!rocking.isStarted && ValueAnimator.areAnimatorsEnabled() && isAttachedToWindow) rocking.start()
         if (rocking.isStarted && (moved || press)) {
             idle.move(rocking.currentPlayTime, if (press) maxOf(travelMs, PRESS_MS) else travelMs)
         }
-        val left = x - cursor.pivotX
-        val top = y - cursor.pivotY
+        val left = x - tipX
+        val top = y - tipY
         val sx = if (x + 41*d > width) -1f else 1f
         val sy = if (y + 41*d > height) -1f else 1f
         // A move and its click often arrive before the same display frame. Scale independently
-        // so the click never cancels the trip to the point or delays the injected gesture.
+        // so the click never cancels the trip to the point.
         if (moved || cursor.alpha == 0f) {
             cursor.animate().cancel()
             cursor.scaleX = sx
             cursor.scaleY = sy
-            if (cursor.alpha == 0f) {
+            cursor.alpha = 1f
+            if (!rocking.isStarted && isAttachedToWindow) rocking.start()
+            if (travelMs <= 0L) {
                 cursor.translationX = left
                 cursor.translationY = top
-                cursor.alpha = 1f
             } else {
                 cursor.animate().translationX(left).translationY(top)
                     .setDuration(travelMs).setInterpolator(glide).start()
             }
+            // Trail along the flight, so the eye can follow where it went.
+            trail.reset()
+            trail.record(x, y)
         }
         if (!press) return
+        // The press visuals are scheduled after the flight so the pulse never appears at the
+        // old position while the cursor is still travelling.
+        val fire = { applyPress(x, y, sx, sy, longPress) }
+        if (travelMs > 0L && moved) postDelayed(fire, travelMs.coerceAtMost(PRESS_DELAY_MAX)) else fire()
+    }
+
+    private fun applyPress(x: Float, y: Float, sx: Float, sy: Float, longPress: Boolean) {
         pulse.animate().cancel()
         pulse.translationX = x - 31*d
         pulse.translationY = y - 31*d
         pulse.alpha = 1f
         pulse.scaleX = .25f
         pulse.scaleY = .25f
-        pulse.animate().scaleX(1f).scaleY(1f).alpha(0f).setDuration(310).start()
+        // A long press holds the ring open for the duration of the contact instead of a tap flash.
+        pulse.animate().scaleX(1f).scaleY(1f).alpha(0f)
+            .setDuration(if (longPress) 600L else 310L).start()
         cursor.scaleX = sx * .82f
         cursor.scaleY = sy * .74f
         cursor.animate().scaleX(sx).scaleY(sy).setDuration(PRESS_MS)
@@ -219,5 +292,6 @@ internal class SkydivePointer(context: Context) : FrameLayout(context) {
     private companion object {
         const val GREETING_MS = 3_000L
         const val PRESS_MS = 190L
+        const val PRESS_DELAY_MAX = 600L
     }
 }
