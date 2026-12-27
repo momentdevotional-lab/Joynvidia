@@ -63,6 +63,7 @@ internal class SkydiveGesture(private val ax: SkydiveWindows, private val screen
     fun apply(method: String, p: JSONObject, width: Int, height: Int, done: (Boolean) -> Unit) {
         val sx = screen.width().toFloat() / width
         val sy = screen.height().toFloat() / height
+        // Cursor goes through the overlay so it applies the same frame->screen mapping.
         val x = p.optInt("x", p.optInt("from_x", -1)) * sx
         val y = p.optInt("y", p.optInt("from_y", -1)) * sy
         if (!screen.contains(x.toInt(), y.toInt())) return done(false)
@@ -74,7 +75,11 @@ internal class SkydiveGesture(private val ax: SkydiveWindows, private val screen
         if (phase == "down" && id <= lastId) return done(false)
         // Colour the press state by the real gesture shape: a 600 ms contact is a long press, not a tap.
         val longPress = method == "click" && p.optString("mouse_button") == "right"
-        overlay.point(x, y, press = method == "click" || phase == "down", longPress = longPress)
+        overlay.point(
+            p.optInt("x", p.optInt("from_x", 0)).toFloat(),
+            p.optInt("y", p.optInt("from_y", 0)).toFloat(),
+            press = method == "click" || phase == "down", longPress = longPress
+        )
         when (method) {
             "skydive_cursor" -> done(true)
             "click" -> dispatch(StrokeDescription(at(x, y), 0,
@@ -102,7 +107,7 @@ internal class SkydiveGesture(private val ax: SkydiveWindows, private val screen
                     val endX = p.getInt("to_x") * sx
                     val endY = p.getInt("to_y") * sy
                     val path = at(x, y).apply { lineTo(endX, endY) }
-                    overlay.point(endX, endY, false, 200)
+                    overlay.point(p.getInt("to_x").toFloat(), p.getInt("to_y").toFloat(), false, 200)
                     dispatch(StrokeDescription(path, 0, 200), done)
                 }
                 else -> done(false)

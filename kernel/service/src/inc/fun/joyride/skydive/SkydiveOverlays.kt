@@ -24,6 +24,12 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
     private val banner = SkydiveAnnouncement(ax, announcementMs)
     private val ink = SkydiveInk(ax)
     private val pointer = SkydivePointer(ax)
+    // Frame dimensions the model is talking about. Set by frame(); the AI gives coordinates in the
+    // capture's pixel space (scaled down to <=540 px), NOT in screen pixels.
+    internal var frameWidth = 0
+    internal var frameHeight = 0
+    internal fun frame(epoch: Int, w: Int, h: Int) { frameWidth = w; frameHeight = h; lastFrameAt = System.currentTimeMillis() }
+    internal var lastFrameAt = 0L
     private val layer = FrameLayout(ax).apply {
         clipChildren = false
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
@@ -56,7 +62,17 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
     }
 
     fun point(x: Float, y: Float, press: Boolean, travelMs: Long = 280, longPress: Boolean = false) {
-        pointer.point(x, y, press, travelMs, longPress)
+        val (sx, sy) = toScreen(x, y)
+        pointer.point(sx, sy, press, travelMs, longPress)
+    }
+
+    /** The AI answers in capture-frame pixels; the overlay lives in screen pixels. */
+    internal fun toScreen(x: Float, y: Float): Pair<Float, Float> {
+        val fw = frameWidth
+        val fh = frameHeight
+        if (fw <= 0 || fh <= 0) return x to y
+        val metrics = ax.resources.displayMetrics
+        return (x / fw * metrics.widthPixels) to (y / fh * metrics.heightPixels)
     }
 
     fun targetChanged(available: Boolean) {

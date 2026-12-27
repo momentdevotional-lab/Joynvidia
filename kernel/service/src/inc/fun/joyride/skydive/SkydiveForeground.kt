@@ -137,6 +137,7 @@ class SkydiveForeground : android.app.Service() {
         if ((width > height) != (screen.width() > screen.height())) return false
         w = width
         h = height
+        controls?.frame(epoch, width, height)
         if (++count == 1) Log.i("nano", "First frame ${w}x$h in ${SystemClock.elapsedRealtime()-start} ms")
         return true
     }
