@@ -224,8 +224,9 @@ class NvidiaKeyStore(context: Context) {
                     setRequestProperty("Authorization", "Bearer $apiKey")
                     setRequestProperty("Content-Type", "application/json")
                     setRequestProperty("Accept", "application/json")
+                    setRequestProperty("User-Agent", "Nano-Android/1.0")
                     if (provider == Provider.OPENROUTER) {
-                        setRequestProperty("X-Title", "nano")
+                        setRequestProperty("X-Title", "Nano")
                     }
                 }
             } catch (e: Exception) {

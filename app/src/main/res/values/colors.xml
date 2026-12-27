@@ -1,3 +1,5 @@
 <resources>
-    <color name="joyride_blue">#459DFF</color>
+    <color name="nano_bg">#07080C</color>
+    <color name="nano_amber">#FFB800</color>
+    <color name="nano_violet">#6E44FF</color>
 </resources>

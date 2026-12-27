@@ -92,7 +92,7 @@ class MainActivity : ComponentActivity() {
     override fun onSaveInstanceState(out: Bundle) {
         super.onSaveInstanceState(out)
         out.putString("page", page.name)
-        out.putBoolean("unwrapped", (current as? WelcomeView)?.unwrapped ?: unwrapped)
+        out.putBoolean("unwrapped", unwrapped)
         out.putString("accessStep", accessStep.name)
         out.putBoolean("widgetStart", widgetStart)
         out.putBoolean("pendingStart", pendingStart)
@@ -103,15 +103,15 @@ class MainActivity : ComponentActivity() {
         if (::page.isInitialized && page == next && !rebuild) return
         offerWidget = false
         page = next
-        val intro = (current as? WelcomeView)?.takeIf {
+        val intro = (current as? NanoSplashView)?.takeIf {
             next == Page.SIGN_IN && it.width > 0 && ValueAnimator.areAnimatorsEnabled()
         }
         if (intro == null) pages.removeAllViews()
         val screen = when (next) {
-            Page.WELCOME -> WelcomeView(this, unwrapped) {
+            Page.WELCOME -> NanoSplashView(this) {
                 unwrapped = true
                 setup.edit().putBoolean("welcomed", true).apply()
-                show(Page.SIGN_IN)
+                show(if (keys.hasKey) Page.HOME else Page.SIGN_IN)
             }
             Page.SIGN_IN -> SetupView(this, false, ::goBack, ::promptApiKey) {}
             Page.ACCESS -> SetupView(this, true, ::goBack, ::enableAccess, ::skip)

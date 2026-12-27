@@ -1,26 +1,13 @@
-# nano
+# Nano
 
-An open-source, privacy-first Android voice and screen assistant.
+An open-source, privacy-first Android voice and screen assistant with Bring-Your-Own-Key (BYOK) LLM API support.
 
-## Privacy
-- Screen capture and voice recognition run **on your device**.
-- No third-party or creator backend servers are contacted.
-- Commands and on-demand screenshots are sent **only** to the AI provider API key you configure in the app (stored encrypted in Android Keystore on your device).
+## Highlights
+- **Custom 120fps Nano launch screen** with sonar ripple, spring-physics prism emblem, haptic lock, and adaptive prism icon.
+- **Fast floating cursor** animated smoothly with `ValueAnimator` (`120–180 ms`) right before every tap/swipe, using `FLAG_NOT_TOUCHABLE | FLAG_NOT_FOCUSABLE` and exact full-window inset coordinates.
+- **Hybrid instant execution** — pre-indexed system & installed apps, alarms, device info, search, typing (`ACTION_SET_TEXT` + clipboard `ACTION_PASTE` fallback), and controls run immediately on-device without unnecessary AI waits.
+- **Live barge-in conversation** — speak anytime even while Nano is scrolling or acting.
+- **BYOK Multi-Provider Support**: NVIDIA NIM, Google Gemini, OpenRouter, Groq, OpenAI-compatible APIs, or any custom `https://` endpoint. API keys are stored encrypted in Android Keystore on your device.
 
-## Supported AI Providers
-- **NVIDIA NIM**
-- **Google Gemini**
-- **OpenRouter**
-- **Groq**
-- **OpenAI**
-- **Custom (any OpenAI-compatible `https://` endpoint)**
-
-## Features
-- Live **Test API key** button inside settings
-- On-demand screen capture (`VirtualDisplay` detached when idle for smooth, lag-free performance)
-- Half-duplex microphone & TTS echo guard with smooth backoff
-- Spoken responses on commands with **Default**, **Male**, and **Female** voice options
-- Visual moving cursor arrow before taps, clicks, long-presses, and swipes
-
-## License
-MIT License.
+## License & Attribution
+Released under the MIT License (see `LICENSE`). Portions of the original Android accessibility service scaffold were adapted from open-source upstream work under the MIT / Apache-2.0 licenses.

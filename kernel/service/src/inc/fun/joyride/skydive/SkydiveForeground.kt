@@ -198,18 +198,36 @@ class SkydiveForeground : android.app.Service() {
                 "skydive_ink" -> done(controls?.draw(p, w, h) == true)
                 "type_text" -> {
                     val value = p.getString("text")
-                    val primary = SkydiveEditor.apply(ax, window, p, value)
-                    if (primary) done(true)
-                    else {
+                    if (SkydiveEditor.apply(ax, window, p, value)) {
+                        done(true)
+                    } else {
                         val node = ax.findFocus(android.view.accessibility.AccessibilityNodeInfo.FOCUS_INPUT)
                             ?.takeIf { it.isEditable && !it.isPassword }
                             ?: findFirstEditable(ax.rootInActiveWindow)
-                        if (node != null) {
-                            val args = android.os.Bundle().apply {
-                                putCharSequence(android.view.accessibility.AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value)
+                        if (node == null) {
+                            done(false)
+                        } else {
+                            val needsFocus = !node.isFocused
+                            if (needsFocus) node.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)
+                            val inject = Runnable {
+                                val args = android.os.Bundle().apply {
+                                    putCharSequence(android.view.accessibility.AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value)
+                                }
+                                val setOk = node.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+                                if (setOk) {
+                                    done(true)
+                                } else {
+                                    // Clipboard-paste fallback for WebView / Flutter fields that ignore ACTION_SET_TEXT.
+                                    val cm = getSystemService(android.content.ClipboardManager::class.java)
+                                    val pasteOk = runCatching {
+                                        cm?.setPrimaryClip(android.content.ClipData.newPlainText("Nano", value))
+                                        node.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_PASTE)
+                                    }.getOrDefault(false)
+                                    done(pasteOk)
+                                }
                             }
-                            done(node.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_SET_TEXT, args))
-                        } else done(false)
+                            if (needsFocus) main.postDelayed(inject, 200L) else inject.run()
+                        }
                     }
                 }
                 "press_key" -> done(when (p.getString("key").lowercase()) {

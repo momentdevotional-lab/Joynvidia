@@ -32,6 +32,7 @@ internal class SkydivePointer(context: Context) : FrameLayout(context) {
     // A visual position only. Input authorization and gesture coordinates belong to the current window.
     private var destination: PointF? = null
     private var parked = false
+    private var moveAnimator: ValueAnimator? = null
     // Whether a window can be controlled right now. The cursor itself stays visible regardless:
     // it is the only sign the session is alive, so hiding it on a transient target change made the
     // app look dead right after start.
@@ -61,11 +62,11 @@ internal class SkydivePointer(context: Context) : FrameLayout(context) {
     private val pulse = object : View(context) {
         private val pen = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
         override fun onDraw(canvas: Canvas) {
-            pen.color = ink
-            pen.strokeWidth = 5 * d
+            pen.color = 0xFF071A19.toInt()
+            pen.strokeWidth = 5.5f * d
             canvas.drawCircle(width / 2f, height / 2f, 27 * d, pen)
-            pen.color = Color.WHITE
-            pen.strokeWidth = 3 * d
+            pen.color = 0xFF64FFDA.toInt()
+            pen.strokeWidth = 2.8f * d
             canvas.drawCircle(width / 2f, height / 2f, 27 * d, pen)
         }
     }.apply {
@@ -179,6 +180,7 @@ internal class SkydivePointer(context: Context) : FrameLayout(context) {
     }
 
     private fun stopIdle() {
+        moveAnimator?.cancel()
         rocking.cancel()
         cursor.rotation = 0f
         idle.reset()
@@ -197,7 +199,8 @@ internal class SkydivePointer(context: Context) : FrameLayout(context) {
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         if (oldw > 0 && oldh > 0) {
-            cursor.animate().cancel()
+            moveAnimator?.cancel()
+        cursor.animate().cancel()
             // Keep the cursor visible across a rotation so the next command still has a point
             // of reference; only its destination is invalid.
             destination = null
@@ -249,7 +252,7 @@ internal class SkydivePointer(context: Context) : FrameLayout(context) {
      * [travelMs] is how long the flight lasts; [press] fires after the flight lands so the pulse
      * and the touch read as one action.
      */
-    fun point(x: Float, y: Float, press: Boolean = false, travelMs: Long = 200, longPress: Boolean = false) {
+    fun point(x: Float, y: Float, press: Boolean = false, travelMs: Long = 140, longPress: Boolean = false) {
         dismissGreeting()
         // The pointer always draws what the agent asks for. It is a read-only overlay; hiding it
         // because a window is not "controllable" is what made the arrow seem dead.
@@ -289,10 +292,22 @@ internal class SkydivePointer(context: Context) : FrameLayout(context) {
                 trail.record(startX, startY)
                 trail.record((startX + clampedX) * 0.5f, (startY + clampedY) * 0.5f)
                 trail.record(clampedX, clampedY)
-                cursor.animate().translationX(left).translationY(top)
-                    .setDuration(travelMs).setInterpolator(glide)
-                    .withEndAction { postDelayed({ trail.reset() }, 220L) }
-                    .start()
+                val targetX = left
+                val targetY = top
+                val startTx = cursor.translationX
+                val startTy = cursor.translationY
+                moveAnimator?.cancel()
+                moveAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+                    duration = if (travelMs <= 0L) 0L else travelMs.coerceIn(120L, 160L)
+                    interpolator = glide
+                    addUpdateListener { va ->
+                        val frac = va.animatedValue as Float
+                        cursor.translationX = startTx + (targetX - startTx) * frac
+                        cursor.translationY = startTy + (targetY - startTy) * frac
+                    }
+                    start()
+                }
+                postDelayed({ trail.reset() }, travelMs + 200L)
             }
         }
         if (!press) return

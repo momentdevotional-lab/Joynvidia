@@ -1,27 +1,27 @@
 <resources xmlns:tools="http://schemas.android.com/tools">
-    <string name="app_name" translatable="false">nano</string>
+    <string name="app_name" translatable="false">Nano</string>
     <string name="skydive_access_title">API key required</string>
-    <string name="skydive_access_detail">Add your own API key (NVIDIA NIM, Gemini, OpenRouter, Groq, OpenAI, or custom) to control your phone with nano.</string>
+    <string name="skydive_access_detail">Add your own API key (NVIDIA NIM, Gemini, OpenRouter, Groq, OpenAI-compatible APIs, or custom) to control your phone with Nano.</string>
     <string name="switch_account">API key &amp; model</string>
-    <string name="controls_name">nano Controls</string>
-    <string name="controls_wait">Connecting to nano Controls…</string>
-    <string name="controls_timeout">nano Controls didn’t connect. Tap Start to try again.</string>
+    <string name="controls_name">Nano Controls</string>
+    <string name="controls_wait">Connecting to Nano Controls…</string>
+    <string name="controls_timeout">Nano Controls didn’t connect. Tap Start to try again.</string>
     <string name="controls_hint">Tap %1$s.
-Blocked? Return to nano.</string>
+Blocked? Return to Nano.</string>
     <string name="home_credit">Open-source on-device AI assistant
 No third-party servers — uses only your API key</string>
     <string name="more_options">More options</string>
     <string name="replay_setup">Replay setup</string>
     <string name="sign_out">Clear API key</string>
-    <string name="widget_name">Start nano</string>
-    <string name="widget_description">Start a voice session with nano.</string>
+    <string name="widget_name">Start Nano</string>
+    <string name="widget_description">Start a voice session with Nano.</string>
     <string name="add_widget">Add Widget to Home</string>
     <string name="add_tile">Add to Quick Settings</string>
     <string name="tile_active">Active</string>
     <string name="tile_inactive">Inactive</string>
     <string name="tile_already_added">nano is already in Quick Settings.</string>
     <string name="manual_tile">Open Quick Settings, tap Edit, and add nano.</string>
-    <string name="manual_widget">Touch and hold an empty spot on your Home screen, then choose Widgets → nano → Start nano.</string>
+    <string name="manual_widget">Touch and hold an empty spot on your Home screen, then choose Widgets → nano → Start Nano.</string>
     <!-- The animation paints each dot independently. -->
     <string name="connecting" tools:ignore="TypographyEllipsis">Connecting...</string>
     <string name="listening">Listening</string>
@@ -31,12 +31,12 @@ No third-party servers — uses only your API key</string>
     <string name="connecting_muted">Connecting with microphone muted…</string>
     <string name="voice_greeting">"Ready to help!"</string>
     <string name="working">Working</string>
-    <string name="access">During a session, nano stays on your device, reads the focused window, moves the cursor, taps, swipes and edits text for you. Return to nano and tap Stop to end control.</string>
-    <string name="meet_joy">Open the foil pouch to meet nano</string>
-    <string name="greeting">"Hi, I'm nano."</string>
+    <string name="access">During a session, nano stays on your device, reads the focused window, moves the cursor, taps, swipes and edits text for you. Return to Nano and tap Stop to end control.</string>
+    <string name="meet_joy">Open the foil pouch to meet Nano</string>
+    <string name="greeting">"Hi, I'm Nano."</string>
     <string name="sharing_notice">Screen capture and voice recognition stay on your device. No creator servers are contacted — commands are sent only to the AI provider API key you configure (stored encrypted on this device).</string>
-    <string name="enable_controls">Turn on %1$s to let nano use any apps you have installed.</string>
-    <string name="access_help_title">Did Android block nano?</string>
+    <string name="enable_controls">Turn on %1$s to let Nano use any apps you have installed.</string>
+    <string name="access_help_title">Did Android block Nano?</string>
     <string name="access_help">In App info, tap ⋮ and choose
 <b>Allow restricted settings</b>.</string>
     <string name="open_app_info">Open App info</string>
@@ -45,12 +45,12 @@ No third-party servers — uses only your API key</string>
 <b>Use ^1</b>.</string>
     <string name="still_blocked">Still blocked?</string>
     <string name="open_accessibility">Open Accessibility</string>
-    <string name="start_voice">Start nano with voice</string>
-    <string name="stop_session">Stop nano</string>
-    <string name="session_active">nano is active</string>
+    <string name="start_voice">Start Nano with voice</string>
+    <string name="stop_session">Stop Nano</string>
+    <string name="session_active">Nano is active</string>
     <string name="sign_in_channel">API setup</string>
     <string name="signing_in">Configuring AI provider…</string>
-    <string name="return_to_finish">Return to nano to continue.</string>
+    <string name="return_to_finish">Return to Nano to continue.</string>
     <string name="login_cancelled">Setup cancelled.</string>
     <string name="pill_timeout">Max session length hit</string>
 </resources>

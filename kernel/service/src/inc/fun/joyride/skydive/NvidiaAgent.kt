@@ -65,8 +65,8 @@ internal class NvidiaAgent(
 
     companion object {
         private const val TAG = "nanoAgent"
-        private const val MAX_IMAGE_WIDTH = 480
-        private const val JPEG_QUALITY = 52
+        private const val MAX_IMAGE_WIDTH = 720
+        private const val JPEG_QUALITY = 75
         private const val MAX_STEPS_PER_COMMAND = 12
         private const val MAX_UI_NODES = 40
         private const val CONNECT_TIMEOUT_MS = 6_000
@@ -75,7 +75,7 @@ internal class NvidiaAgent(
         private const val CAPTURE_WAIT_MS = 180L
         private const val MAX_TOKENS = 160
         private const val MAX_TTS_WAIT_MS = 8_000L
-        private const val FLIGHT_MS = 150L
+        private const val FLIGHT_MS = 140L
         private const val STEP_SETTLE_MS = 130L
         private const val DUPLICATE_CMD_WINDOW_MS = 1_500L
 
@@ -1489,7 +1489,7 @@ internal class NvidiaAgent(
         } else ""
 
         val systemPrompt = """
-            You are nano, a fast, friendly real-time Android voice assistant and phone control agent.
+            You are Nano, a warm, helpful, natural-sounding Android mobile assistant. Speak briefly and conversationally like a thoughtful human helper — never sound robotic or expose JSON chatter in your spoken reply.
             $userIntro
             Use device_info to answer questions about battery, time, storage, RAM, network, model, or active app accurately.
             Always include a short, natural spoken "say" string so you talk to the user while doing work.
@@ -1582,8 +1582,9 @@ internal class NvidiaAgent(
                     setRequestProperty("Content-Type", "application/json")
                     setRequestProperty("Accept", "application/json")
                     setRequestProperty("Connection", "keep-alive")
+                    setRequestProperty("User-Agent", "Nano-Android/1.0")
                     if (provider == NvidiaKeyStore.Provider.OPENROUTER) {
-                        setRequestProperty("X-Title", "nano")
+                        setRequestProperty("X-Title", "Nano")
                     }
                 }
                 try {
