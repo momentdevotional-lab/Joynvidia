@@ -492,6 +492,13 @@ class NvidiaKeyStore(context: Context) {
         store.edit().putFloat("voice_speed", speed.coerceIn(0f, 1f)).apply()
     }
 
+    fun userName(): String =
+        store.getString("user_name", "").orEmpty().trim()
+
+    fun saveUserName(name: String) {
+        store.edit().putString("user_name", name.trim().take(40)).apply()
+    }
+
     fun getKeyUrl(provider: Provider = activeProvider): String = provider.getKeyUrl
 
     fun clear() {

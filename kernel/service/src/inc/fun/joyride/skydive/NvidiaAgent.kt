@@ -2,7 +2,6 @@ package inc.`fun`.joyride.skydive
 
 import android.accessibilityservice.AccessibilityService
 import android.app.ActivityManager
-import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Bitmap
@@ -18,6 +17,7 @@ import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
@@ -25,6 +25,7 @@ import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.StatFs
+import android.provider.AlarmClock
 import android.provider.Settings
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
@@ -44,6 +45,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.net.URL
+import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -51,7 +53,7 @@ import java.util.UUID
 import javax.net.ssl.HttpsURLConnection
 
 /**
- * Smooth, low-lag voice + vision screen agent supporting multiple AI providers:
+ * Fast, second-to-second live voice + vision screen agent supporting multiple AI providers:
  * NVIDIA NIM, Google Gemini, OpenRouter, Groq, OpenAI, and custom OpenAI-compatible endpoints.
  */
 internal class NvidiaAgent(
@@ -68,15 +70,58 @@ internal class NvidiaAgent(
         private const val MAX_STEPS_PER_COMMAND = 12
         private const val MAX_UI_NODES = 65
         private const val CONNECT_TIMEOUT_MS = 8_000
-        private const val READ_TIMEOUT_MS = 25_000
-        private const val ECHO_GUARD_MS = 180L
-        private const val CAPTURE_WAIT_MS = 250L
+        private const val READ_TIMEOUT_MS = 22_000
+        private const val ECHO_GUARD_MS = 120L
+        private const val CAPTURE_WAIT_MS = 240L
         private const val MAX_TOKENS = 320
-        private const val MAX_TTS_WAIT_MS = 10_000L
-        /** How long the cursor takes to fly to a target before the press is injected. */
-        private const val FLIGHT_MS = 220L
-        /** Post-gesture settle before the next screenshot. */
-        private const val STEP_SETTLE_MS = 220L
+        private const val MAX_TTS_WAIT_MS = 8_000L
+        private const val FLIGHT_MS = 180L
+        private const val STEP_SETTLE_MS = 160L
+        private const val DUPLICATE_CMD_WINDOW_MS = 1_500L
+
+        private val APP_ALIASES = mapOf(
+            "youtube" to "com.google.android.youtube",
+            "yt" to "com.google.android.youtube",
+            "youtube music" to "com.google.android.apps.youtube.music",
+            "whatsapp" to "com.whatsapp",
+            "instagram" to "com.instagram.android",
+            "insta" to "com.instagram.android",
+            "facebook" to "com.facebook.katana",
+            "fb" to "com.facebook.katana",
+            "chrome" to "com.android.chrome",
+            "browser" to "com.android.chrome",
+            "gmail" to "com.google.android.gm",
+            "email" to "com.google.android.gm",
+            "maps" to "com.google.android.apps.maps",
+            "google maps" to "com.google.android.apps.maps",
+            "telegram" to "org.telegram.messenger",
+            "spotify" to "com.spotify.music",
+            "netflix" to "com.netflix.mediaclient",
+            "play store" to "com.android.vending",
+            "settings" to "com.android.settings",
+            "camera" to "com.android.camera",
+            "clock" to "com.google.android.deskclock",
+            "alarm" to "com.google.android.deskclock",
+            "calculator" to "com.google.android.calculator",
+            "photos" to "com.google.android.apps.photos",
+            "calendar" to "com.google.android.calendar",
+            "contacts" to "com.google.android.contacts",
+            "files" to "com.google.android.apps.nbu.files",
+            "twitter" to "com.twitter.android",
+            "x" to "com.twitter.android",
+            "snapchat" to "com.snapchat.android",
+            "discord" to "com.discord",
+            "reddit" to "com.reddit.frontpage",
+            "amazon" to "in.amazon.mShop.android.shopping",
+            "flipkart" to "com.flipkart.android",
+            "paytm" to "net.one97.paytm",
+            "phonepe" to "com.phonepe.app",
+            "gpay" to "com.google.android.apps.nbu.paisa.user",
+            "google pay" to "com.google.android.apps.nbu.paisa.user",
+            "swiggy" to "in.swiggy.android",
+            "zomato" to "com.application.zomato",
+            "uber" to "com.ubercab"
+        )
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -107,9 +152,15 @@ internal class NvidiaAgent(
     @Volatile var muted: Boolean = false
         private set
     @Volatile private var runningTask = false
+    @Volatile private var autoScrolling = false
     @Volatile private var speaking = false
+    @Volatile private var lastCommandText = ""
+    @Volatile private var lastCommandAt = 0L
 
     private var currentJob: Job? = null
+
+    private fun userName(): String = keyStore.userName()
+    private fun namePrefix(): String = userName().let { if (it.isNotEmpty()) "$it, " else "" }
 
     fun start() {
         val provider = keyStore.activeProvider
@@ -128,7 +179,12 @@ internal class NvidiaAgent(
             } else {
                 setupSpeechRecognizer()
                 owner.connected(voice = true)
-                speak("Hi, I'm ready. Tell me what to do.") {
+                val greeting = if (userName().isNotEmpty()) {
+                    "Hi ${userName()}, I'm ready. Tell me what to do."
+                } else {
+                    "Hi, I'm ready. Tell me what to do."
+                }
+                speak(greeting) {
                     scheduleListen(ECHO_GUARD_MS)
                 }
             }
@@ -136,6 +192,12 @@ internal class NvidiaAgent(
             Log.w(TAG, "Failed to start agent", e)
             finish("Could not start screen capture: ${e.message ?: e.javaClass.simpleName}")
         }
+    }
+
+    /** Entry point for scheduled alarm tasks. */
+    fun runExternalCommand(goal: String) {
+        if (closed || goal.isBlank()) return
+        runCommand(goal, allowDuplicate = true)
     }
 
     fun setMuted(value: Boolean) {
@@ -149,12 +211,13 @@ internal class NvidiaAgent(
             } else {
                 consecutiveListenErrors = 0
                 MainActivity.update(owner.getString(R.string.listening))
-                if (!runningTask && !speaking) scheduleListen(120L)
+                if (!speaking) scheduleListen(100L)
             }
         }
     }
 
     fun interrupt() {
+        autoScrolling = false
         currentJob?.cancel()
         currentJob = null
         runningTask = false
@@ -182,7 +245,6 @@ internal class NvidiaAgent(
             imageReader?.close()
             imageReader = ImageReader.newInstance(captureWidth, captureHeight, PixelFormat.RGBA_8888, 2)
             virtualDisplay?.resize(captureWidth, captureHeight, owner.resources.displayMetrics.densityDpi)
-            // Keep surface detached while idle so the compositor doesn't burn CPU/GPU.
             virtualDisplay?.surface = null
         }
     }
@@ -204,7 +266,6 @@ internal class NvidiaAgent(
         captureHeight = ((realH * scale).toInt() and 1.inv()).coerceAtLeast(2)
 
         imageReader = ImageReader.newInstance(captureWidth, captureHeight, PixelFormat.RGBA_8888, 2)
-        // Start with surface = null so we only capture on demand (prevents phone lag while talking!).
         virtualDisplay = proj.createVirtualDisplay(
             "nanoCapture",
             captureWidth,
@@ -278,7 +339,7 @@ internal class NvidiaAgent(
         when (preference) {
             NvidiaKeyStore.VoiceGender.AUTO -> {
                 engine.setPitch(1.0f)
-                engine.setSpeechRate(1.12f)
+                engine.setSpeechRate(1.16f)
             }
             NvidiaKeyStore.VoiceGender.MALE -> {
                 val chosen = pickVoice(engine, wantMale = true)
@@ -288,7 +349,7 @@ internal class NvidiaAgent(
                 } else {
                     engine.setPitch(0.76f)
                 }
-                engine.setSpeechRate(1.06f)
+                engine.setSpeechRate(1.10f)
             }
             NvidiaKeyStore.VoiceGender.FEMALE -> {
                 val chosen = pickVoice(engine, wantMale = false)
@@ -298,7 +359,7 @@ internal class NvidiaAgent(
                 } else {
                     engine.setPitch(1.12f)
                 }
-                engine.setSpeechRate(1.12f)
+                engine.setSpeechRate(1.16f)
             }
         }
     }
@@ -385,7 +446,8 @@ internal class NvidiaAgent(
                         finished = true
                         speaking = false
                         if (!spoken && offlineTts === offline) runCatching { offline.close() }
-                        onDone?.invoke()
+                        if (onDone != null) onDone.invoke()
+                        else if (!closed && !muted && initialTask.isBlank()) scheduleListen(ECHO_GUARD_MS)
                     }
                 }
                 main.postDelayed({ if (!finished) complete(true) }, MAX_TTS_WAIT_MS)
@@ -406,6 +468,8 @@ internal class NvidiaAgent(
                 onDone?.invoke()
                 return@post
             }
+            // Only pause the mic during active speech playback to prevent echo; resume right after
+            // even if a task or scroll is still running (live barge-in conversation!).
             stopListening()
             speaking = true
             requestAudioFocus()
@@ -416,7 +480,8 @@ internal class NvidiaAgent(
                     finished = true
                     speaking = false
                     abandonAudioFocus()
-                    onDone?.invoke()
+                    if (onDone != null) onDone.invoke()
+                    else if (!closed && !muted && initialTask.isBlank()) scheduleListen(ECHO_GUARD_MS)
                 }
             }
             engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
@@ -464,7 +529,7 @@ internal class NvidiaAgent(
             }
             override fun onError(error: Int) {
                 isListening = false
-                if (closed || muted || runningTask || speaking) return
+                if (closed || muted || speaking) return
 
                 if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
                     error == SpeechRecognizer.ERROR_AUDIO ||
@@ -472,20 +537,20 @@ internal class NvidiaAgent(
                 ) {
                     consecutiveListenErrors++
                     main.postDelayed({
-                        if (!closed && !muted && !runningTask && !speaking) {
+                        if (!closed && !muted && !speaking) {
                             setupSpeechRecognizer()
-                            scheduleListen(450L)
+                            scheduleListen(350L)
                         }
-                    }, 700L)
+                    }, 550L)
                     return
                 }
 
                 consecutiveListenErrors = (consecutiveListenErrors + 1).coerceAtMost(4)
                 val backoffMs = when (error) {
                     SpeechRecognizer.ERROR_NO_MATCH,
-                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> 1000L + (consecutiveListenErrors * 500L)
-                    else -> 1600L + (consecutiveListenErrors * 600L)
-                }.coerceAtMost(3800L)
+                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> 700L + (consecutiveListenErrors * 350L)
+                    else -> 1200L + (consecutiveListenErrors * 450L)
+                }.coerceAtMost(2800L)
                 scheduleListen(backoffMs)
             }
             override fun onResults(results: Bundle?) {
@@ -497,20 +562,26 @@ internal class NvidiaAgent(
                     ?.trim()
                     .orEmpty()
                 if (spoken.isNotEmpty() && !closed) {
-                    if (spoken.equals("stop", ignoreCase = true) ||
-                        spoken.equals("stop nano", ignoreCase = true) ||
-                        spoken.equals("exit", ignoreCase = true)
-                    ) {
-                        speak("Goodbye.") { finish(null) }
+                    val lower = spoken.lowercase(Locale.ROOT).replace(Regex("[.!?]+$"), "")
+                    if (lower == "stop" || lower == "stop scrolling" || lower == "pause" || lower == "hold on" || lower == "wait") {
+                        autoScrolling = false
+                        currentJob?.cancel()
+                        runningTask = false
+                        showLabel("Stopped.")
+                        speak("Okay${if (userName().isNotEmpty()) " ${userName()}" else ""}, stopped.")
+                        return
+                    }
+                    if (lower == "stop nano" || lower == "exit" || lower == "goodbye" || lower == "close nano") {
+                        speak("Goodbye${if (userName().isNotEmpty()) " ${userName()}" else ""}.") { finish(null) }
                         return
                     }
                     runCommand(spoken)
                 } else {
-                    scheduleListen(900L)
+                    scheduleListen(400L)
                 }
             }
             override fun onPartialResults(partialResults: Bundle?) {
-                if (closed || muted || runningTask || speaking) return
+                if (closed || muted || speaking) return
                 val partial = partialResults
                     ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     ?.firstOrNull()
@@ -528,14 +599,15 @@ internal class NvidiaAgent(
     private fun scheduleListen(delayMs: Long) {
         restartListenRunnable?.let { main.removeCallbacks(it) }
         val r = Runnable {
-            if (!closed && !muted && !runningTask && !speaking) startListening()
+            // Live barge-in: allow listening even while runningTask or autoScrolling is true!
+            if (!closed && !muted && !speaking) startListening()
         }
         restartListenRunnable = r
         main.postDelayed(r, delayMs)
     }
 
     private fun startListening() {
-        if (closed || muted || runningTask || speaking || isListening) return
+        if (closed || muted || speaking || isListening) return
         val sr = recognizer ?: run {
             setupSpeechRecognizer()
             recognizer
@@ -545,10 +617,10 @@ internal class NvidiaAgent(
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-            // Shorter silence thresholds cut ~0.9s off every voice turn.
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 900L)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 650L)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 700L)
+            // Fast silence thresholds for second-to-second conversation.
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 750L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 500L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 550L)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
         }
         runCatching {
@@ -556,15 +628,15 @@ internal class NvidiaAgent(
             isListening = true
             listenWatchdogRunnable?.let { main.removeCallbacks(it) }
             val wd = Runnable {
-                if (isListening && !closed && !muted && !runningTask && !speaking) {
+                if (isListening && !closed && !muted && !speaking) {
                     Log.w(TAG, "SpeechRecognizer watchdog reset")
                     isListening = false
                     setupSpeechRecognizer()
-                    scheduleListen(350L)
+                    scheduleListen(250L)
                 }
             }
             listenWatchdogRunnable = wd
-            main.postDelayed(wd, 12_000L)
+            main.postDelayed(wd, 11_000L)
         }.onFailure {
             isListening = false
             Log.w(TAG, "startListening failed", it)
@@ -582,89 +654,49 @@ internal class NvidiaAgent(
         }
     }
 
-    /** Handles instant unambiguous device/cursor commands locally with zero AI round-trip latency. */
-    private fun tryInstantCommand(goal: String): Pair<String, JSONObject>? {
-        val g = goal.trim().lowercase(Locale.ROOT).replace(Regex("[.!?]+$"), "")
-        return when {
-            g == "go home" || g == "home" || g == "home screen" ->
-                "home" to JSONObject().put("say", "Going home.")
-            g == "go back" || g == "back" ->
-                "back" to JSONObject().put("say", "Going back.")
-            g == "recent apps" || g == "recents" || g == "show recents" || g == "open recents" ->
-                "recents" to JSONObject().put("say", "Opening recent apps.")
-            g == "open notifications" || g == "show notifications" || g == "notifications" ->
-                "notifications" to JSONObject().put("say", "Opening notifications.")
-            g == "quick settings" || g == "open quick settings" ->
-                "quick_settings" to JSONObject().put("say", "Opening quick settings.")
-            g == "volume up" || g == "increase volume" || g == "louder" ->
-                "volume" to JSONObject().put("direction", "up").put("say", "Turning volume up.")
-            g == "volume down" || g == "decrease volume" || g == "quieter" ->
-                "volume" to JSONObject().put("direction", "down").put("say", "Turning volume down.")
-            g == "mute" || g == "mute volume" ->
-                "volume" to JSONObject().put("direction", "mute").put("say", "Muting media volume.")
-            g == "scroll down" ->
-                "scroll" to JSONObject().put("direction", "down").put("say", "Scrolling down.")
-            g == "scroll up" ->
-                "scroll" to JSONObject().put("direction", "up").put("say", "Scrolling up.")
-            g == "move cursor to center" || g == "cursor center" ->
-                "cursor_move" to JSONObject()
-                    .put("x", captureWidth / 2)
-                    .put("y", captureHeight / 2)
-                    .put("press", true)
-                    .put("say", "Cursor moved to center.")
-            g == "move cursor to top" || g == "cursor top" ->
-                "cursor_move" to JSONObject()
-                    .put("x", captureWidth / 2)
-                    .put("y", (captureHeight * 0.12).toInt())
-                    .put("press", true)
-                    .put("say", "Cursor moved to top.")
-            g == "move cursor to bottom" || g == "cursor bottom" ->
-                "cursor_move" to JSONObject()
-                    .put("x", captureWidth / 2)
-                    .put("y", (captureHeight * 0.88).toInt())
-                    .put("press", true)
-                    .put("say", "Cursor moved to bottom.")
-            g == "move cursor left" || g == "cursor left" ->
-                "cursor_move" to JSONObject()
-                    .put("x", (captureWidth * 0.15).toInt())
-                    .put("y", captureHeight / 2)
-                    .put("press", true)
-                    .put("say", "Cursor moved left.")
-            g == "move cursor right" || g == "cursor right" ->
-                "cursor_move" to JSONObject()
-                    .put("x", (captureWidth * 0.85).toInt())
-                    .put("y", captureHeight / 2)
-                    .put("press", true)
-                    .put("say", "Cursor moved right.")
-            g.contains("battery") && (g.contains("level") || g.contains("percent") || g.contains("status") || g.startsWith("what") || g.startsWith("how much") || g == "battery") -> {
-                val info = readBatteryInfo()
-                "done" to JSONObject().put("say", "Your battery is at ${info.first}%${if (info.second) " and charging" else ""}.")
-            }
-            g == "what time is it" || g == "time" || g == "current time" -> {
-                val t = SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date())
-                "done" to JSONObject().put("say", "It's $t.")
-            }
-            g == "what date is it" || g == "what's the date" || g == "today's date" || g == "date" -> {
-                val d = SimpleDateFormat("EEEE, MMMM d, yyyy", Locale.getDefault()).format(Date())
-                "done" to JSONObject().put("say", "Today is $d.")
-            }
-            g.contains("device info") || g.contains("phone details") || g.contains("phone info") || g == "what phone is this" -> {
-                val d = collectDeviceDetails(runCatching { ax.target()?.app }.getOrNull())
-                val reply = "This is a ${d.optString("manufacturer")} ${d.optString("model")} running Android ${d.optString("android_version")}, battery ${d.optInt("battery_pct")}%, ${d.optString("network")}, ${d.optLong("ram_free_mb")} MB RAM free, ${d.optLong("storage_free_gb")} GB storage free."
-                "done" to JSONObject().put("say", reply)
-            }
-            else -> null
-        }
+    /** Parses simple voice alarm commands like "set alarm for 7:30 am for gym". */
+    private fun parseAlarmCommand(raw: String): JSONObject? {
+        val m = Regex(
+            "(?:set|add|create)\\s+(?:an?\\s+)?alarm\\s+(?:for|at)\\s+(\\d{1,2})(?::(\\d{2}))?\\s*(am|pm|a\\.m\\.|p\\.m\\.)?(?:\\s+(?:for|called|named|label|task)\\s+(.+))?",
+            RegexOption.IGNORE_CASE
+        ).find(raw.trim()) ?: return null
+        var hour = m.groupValues[1].toIntOrNull() ?: return null
+        val minute = m.groupValues[2].toIntOrNull() ?: 0
+        val ampm = m.groupValues[3].lowercase(Locale.ROOT).replace(".", "")
+        if (ampm == "pm" && hour in 1..11) hour += 12
+        if (ampm == "am" && hour == 12) hour = 0
+        if (hour !in 0..23 || minute !in 0..59) return null
+        val label = m.groupValues[4].trim().ifEmpty { "nano alarm" }
+        return JSONObject()
+            .put("hour", hour)
+            .put("minute", minute)
+            .put("label", label)
+            .put("say", "Setting alarm for ${String.format(Locale.getDefault(), "%02d:%02d", hour, minute)}${if (label != "nano alarm") " — $label" else ""}.")
     }
 
-    /** True when the user's request is unlikely to need a screenshot upload on step 1. */
+    /**
+     * Only intercepts continuous scrolling locally so natural user speech always flows to the AI
+     * for true conversational understanding of any request.
+     */
+    private fun tryInstantCommand(goal: String): Pair<String, JSONObject>? {
+        val g = goal.trim().lowercase(Locale.ROOT).replace(Regex("[.!?]+$"), "").trim()
+        if (g == "keep scrolling" || g == "auto scroll" || g == "scroll down continuously" || g == "keep scrolling down") {
+            return "auto_scroll" to JSONObject().put("direction", "down").put("say", "Scrolling down, ${if (userName().isNotEmpty()) "${userName()} — " else ""}say stop anytime.")
+        }
+        if (g == "keep scrolling up" || g == "scroll up continuously") {
+            return "auto_scroll" to JSONObject().put("direction", "up").put("say", "Scrolling up, ${if (userName().isNotEmpty()) "${userName()} — " else ""}say stop anytime.")
+        }
+        return null
+    }
+
     private fun likelyNeedsScreenshot(goal: String): Boolean {
         val g = goal.lowercase(Locale.ROOT)
         val noShotHints = listOf(
             "battery", "time", "date", "storage", "ram", "memory", "model", "android version",
             "phone info", "device info", "wifi", "wi-fi", "network", "volume", "brightness",
             "open ", "launch ", "go home", "go back", "notifications", "quick settings", "recents",
-            "hello", "hi ", "hey ", "thank", "who are you", "what can you do"
+            "alarm", "search ", "google ", "hello", "hi ", "hey ", "thank", "who are you", "what can you do",
+            "my name"
         )
         val forceShotHints = listOf("screen", "see", "read this", "what's on", "tap", "click", "press", "button", "point", "cursor", "scroll", "swipe", "select", "find")
         if (forceShotHints.any { g.contains(it) }) return true
@@ -714,6 +746,7 @@ internal class NvidiaAgent(
         }.orEmpty()
         val orientation = if (captureWidth > captureHeight) "landscape" else "portrait"
         return JSONObject()
+            .put("user_name", userName())
             .put("manufacturer", Build.MANUFACTURER)
             .put("model", Build.MODEL)
             .put("android_version", Build.VERSION.RELEASE)
@@ -732,55 +765,118 @@ internal class NvidiaAgent(
             .put("active_app", activeAppName)
     }
 
+    @Volatile private var cachedAppsList: String = ""
+
+    /** Lists actually installed launchable apps so the AI chooses exact real packages instead of guessing. */
+    private fun installedAppsList(): String {
+        val existing = cachedAppsList
+        if (existing.isNotEmpty()) return existing
+        val pm = owner.packageManager
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val apps = runCatching { pm.queryIntentActivities(intent, 0) }.getOrDefault(emptyList())
+        val formatted = apps
+            .mapNotNull { info ->
+                val pkg = info.activityInfo?.packageName ?: return@mapNotNull null
+                val label = runCatching { info.loadLabel(pm).toString().trim() }.getOrDefault("")
+                if (label.isEmpty()) null else "$label=$pkg"
+            }
+            .distinct()
+            .sorted()
+            .take(65)
+            .joinToString(", ")
+        cachedAppsList = formatted
+        return formatted
+    }
+
+    /** Strict app resolver: exact package -> alias map -> exact label -> exact word match. Never opens a wrong app. */
     private fun resolveAppPackage(query: String): String? {
         val clean = query.trim()
         if (clean.isEmpty()) return null
         val pm = owner.packageManager
-        // Fast path: exact package name.
-        if (pm.getLaunchIntentForPackage(clean) != null) return clean
+
+        // 1. Exact package name
+        if (clean.contains('.') && pm.getLaunchIntentForPackage(clean) != null) return clean
+
         val lower = clean.lowercase(Locale.ROOT)
+        // 2. Curated popular app alias map
+        APP_ALIASES[lower]?.let { pkg ->
+            if (pm.getLaunchIntentForPackage(pkg) != null) return pkg
+        }
+
+        // 3. Exact label match among installed launchable apps
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         val apps = runCatching { pm.queryIntentActivities(intent, 0) }.getOrDefault(emptyList())
-        // Exact label match first, then substring match.
         val exact = apps.firstOrNull {
             it.loadLabel(pm).toString().trim().equals(clean, ignoreCase = true)
         }
         if (exact != null) return exact.activityInfo.packageName
-        val partial = apps.firstOrNull {
-            it.loadLabel(pm).toString().lowercase(Locale.ROOT).contains(lower) ||
-                it.activityInfo.packageName.lowercase(Locale.ROOT).contains(lower)
+
+        // 4. Exact whole-word match in app label (avoids matching "com.android..." or partial unrelated names)
+        val wordMatch = apps.firstOrNull {
+            val words = it.loadLabel(pm).toString().lowercase(Locale.ROOT).split(Regex("\\s+"))
+            words.any { w -> w == lower }
         }
-        return partial?.activityInfo?.packageName
+        return wordMatch?.activityInfo?.packageName
     }
 
-    private fun runCommand(goal: String) {
+    private fun actionSignature(action: String, p: JSONObject): String = when (action) {
+        "open_app" -> "open_app:${p.optString("package", p.optString("app", "")).lowercase(Locale.ROOT)}"
+        "open_settings" -> "open_settings:${p.optString("page", "general").lowercase(Locale.ROOT)}"
+        "search_web" -> "search_web:${p.optString("engine")}:${p.optString("query").lowercase(Locale.ROOT)}"
+        "set_alarm" -> "set_alarm:${p.optInt("hour")}:${p.optInt("minute")}"
+        "home", "back", "recents", "notifications", "quick_settings" -> action
+        else -> ""
+    }
+
+    private fun runCommand(goal: String, allowDuplicate: Boolean = false) {
+        val now = System.currentTimeMillis()
+        val norm = goal.trim().lowercase(Locale.ROOT)
+        // Deduplicate rapid duplicate SpeechRecognizer callbacks (fixes running the same command twice).
+        if (!allowDuplicate && norm == lastCommandText && (now - lastCommandAt) < DUPLICATE_CMD_WINDOW_MS) {
+            Log.i(TAG, "Ignoring duplicate command: $goal")
+            return
+        }
+        lastCommandText = norm
+        lastCommandAt = now
+
+        // Barge-in: cancel any in-progress scroll or command immediately.
+        autoScrolling = false
         currentJob?.cancel()
         runningTask = true
-        stopListening()
         MainActivity.update("Working: $goal")
         showLabel("Heard: ${goal.take(60)}")
-        // Immediate cursor pulse so the user knows the assistant heard them right away.
         main.post { if (!closed) owner.acknowledgeCursor() }
 
         currentJob = scope.launch {
             val history = mutableListOf<String>()
             var lastSpoken = ""
+            var lastSig = ""
+            var lastSigOk = false
             try {
-                // Instant local fast-path for common device info and control commands.
+                // Fast local execution path (< 100ms, zero AI call).
                 val instant = tryInstantCommand(goal)
                 if (instant != null) {
                     val (act, payload) = instant
                     val say = payload.optString("say", "").trim()
                     if (say.isNotEmpty()) showLabel(say)
-                    if (act == "done") {
-                        speakAndWait(say.ifEmpty { "Done." })
-                        return@launch
-                    } else {
+                    if (act == "auto_scroll") {
+                        autoScrolling = true
                         if (say.isNotEmpty()) speak(say)
-                        executeAction(act, payload)
-                        delay(200L)
+                        val dir = payload.optString("direction", "down")
+                        while (autoScrolling && !closed && isActive) {
+                            executeAction("scroll", JSONObject().put("direction", dir))
+                            delay(650L)
+                        }
                         return@launch
                     }
+                    if (act == "done") {
+                        speak(say.ifEmpty { "Done." })
+                        return@launch
+                    }
+                    // Speak while executing so the user gets immediate verbal feedback.
+                    if (say.isNotEmpty()) speak(say)
+                    executeAction(act, payload)
+                    return@launch
                 }
 
                 for (step in 1..MAX_STEPS_PER_COMMAND) {
@@ -798,11 +894,10 @@ internal class NvidiaAgent(
                     val screenW = captureWidth
                     val screenH = captureHeight
                     if (screenW <= 0 || screenH <= 0) {
-                        delay(200)
+                        delay(150)
                         continue
                     }
 
-                    // Always keep overlay frame size synced even if generation < 0.
                     withContext(Dispatchers.Main) {
                         owner.frame(owner.generation, System.currentTimeMillis(), screenW, screenH)
                     }
@@ -821,6 +916,15 @@ internal class NvidiaAgent(
 
                     val action = actionJson.optString("action", "done").lowercase(Locale.ROOT)
                     val say = actionJson.optString("say", "").trim()
+                    val sig = actionSignature(action, actionJson)
+
+                    // Prevent repeating the exact same launch/navigation/alarm action twice in a row!
+                    if (sig.isNotEmpty() && sig == lastSig && lastSigOk) {
+                        Log.i(TAG, "Skipping duplicate AI action: $sig")
+                        if (say.isNotEmpty() && say != lastSpoken) speak(say)
+                        break
+                    }
+
                     if (say.isNotEmpty()) {
                         showLabel(say)
                         history.add("step $step: $action ($say)")
@@ -830,46 +934,63 @@ internal class NvidiaAgent(
 
                     if (action == "done") {
                         val reply = say.ifEmpty { "Done." }
-                        lastSpoken = reply
-                        speakAndWait(reply)
+                        speak(reply)
                         break
                     }
 
                     if (action == "wait") {
                         if (say.isNotEmpty() && say != lastSpoken) {
                             lastSpoken = say
-                            speakAndWait(say)
+                            speak(say)
                         }
-                        delay(actionJson.optLong("ms", 500L).coerceIn(150L, 2000L))
+                        delay(actionJson.optLong("ms", 450L).coerceIn(150L, 1800L))
                         continue
                     }
 
-                    // Speak status feedback without blocking the loop.
+                    // Always talk naturally while performing actions (non-blocking).
                     val spokenStep = say.ifEmpty { defaultSpokenStep(action, actionJson) }
-                    if (spokenStep.isNotEmpty() && spokenStep != lastSpoken && step <= 2) {
+                    if (spokenStep.isNotEmpty() && spokenStep != lastSpoken) {
                         lastSpoken = spokenStep
                         speak(spokenStep)
                     }
 
                     val ok = executeAction(action, actionJson)
+                    if (sig.isNotEmpty()) {
+                        lastSig = sig
+                        lastSigOk = ok
+                    }
                     if (!ok) history.add("step $step result: failed")
                     if (!ok && withContext(Dispatchers.Main) { owner.idleAtSystemUi() }) break
-                    delay(STEP_SETTLE_MS)
+
+                    // Wait longer after open_app so the app finishes loading before the next step.
+                    if (action == "open_app" && ok) {
+                        // Avoid re-opening the same app when the user only asked to open/launch it.
+                        if (!norm.contains(" and ") && !norm.contains(" then ") &&
+                            !norm.contains("search") && !norm.contains("type") &&
+                            !norm.contains("message") && !norm.contains("send") &&
+                            !norm.contains("scroll") && !norm.contains("play")
+                        ) break
+                        delay(1100L)
+                    } else {
+                        delay(STEP_SETTLE_MS)
+                    }
                 }
             } catch (_: CancellationException) {
-                // Cancelled cleanly.
+                // Interrupted cleanly by user barge-in.
             } catch (e: Exception) {
                 Log.w(TAG, "Command loop error", e)
                 val friendly = e.message?.take(120) ?: "unknown error"
                 MainActivity.update("Error: $friendly")
                 showLabel("Error: ${friendly.take(80)}")
-                speakAndWait("Sorry, I hit an error: $friendly")
+                speak("Sorry${if (userName().isNotEmpty()) " ${userName()}" else ""}, I hit an error.")
             } finally {
                 runningTask = false
                 if (!closed && !muted && initialTask.isBlank()) {
                     main.post {
-                        MainActivity.update(owner.getString(R.string.listening))
-                        scheduleListen(ECHO_GUARD_MS)
+                        if (!speaking) {
+                            MainActivity.update(owner.getString(R.string.listening))
+                            scheduleListen(ECHO_GUARD_MS)
+                        }
                     }
                 } else if (!closed && initialTask.isNotBlank()) {
                     finish(null)
@@ -881,6 +1002,8 @@ internal class NvidiaAgent(
     private fun defaultSpokenStep(action: String, p: JSONObject): String = when (action) {
         "open_app" -> "Opening app."
         "open_settings" -> "Opening settings."
+        "search_web" -> "Searching now."
+        "set_alarm" -> "Setting your alarm."
         "scroll" -> "Scrolling ${p.optString("direction", "down")}."
         "back" -> "Going back."
         "home" -> "Going home."
@@ -892,23 +1015,12 @@ internal class NvidiaAgent(
         else -> ""
     }
 
-    private suspend fun speakAndWait(text: String) {
-        withTimeoutOrNull(MAX_TTS_WAIT_MS + 500L) {
-            suspendCancellableCoroutine<Unit> { cont ->
-                speak(text) {
-                    if (cont.isActive) cont.resume(Unit)
-                }
-            }
-        }
-    }
-
     private fun showLabel(text: String) {
         main.post {
             if (!closed) owner.showBanner(text)
         }
     }
 
-    /** Blocks a gesture whose window changed since the model was asked, and says why. */
     private fun canInject(): Boolean {
         if (owner.generation >= 0) return true
         Log.w(TAG, "Gesture refused: target window changed or gone")
@@ -916,7 +1028,6 @@ internal class NvidiaAgent(
         return false
     }
 
-    /** Frame coordinates for the action's cursor preview point. */
     private fun screenPoint(action: String, p: JSONObject): Pair<Float, Float>? {
         if (captureWidth <= 0 || captureHeight <= 0) return null
         fun at(x: Int, y: Int) = Pair(
@@ -946,7 +1057,6 @@ internal class NvidiaAgent(
                     owner.setFrameSize(captureWidth, captureHeight)
                 }
 
-                // Direct cursor-only command: works everywhere, even on Home/lock/dialogs.
                 if (action == "cursor_move") {
                     val tx = p.optInt("x", captureWidth / 2).coerceIn(0, (captureWidth - 1).coerceAtLeast(0))
                     val ty = p.optInt("y", captureHeight / 2).coerceIn(0, (captureHeight - 1).coerceAtLeast(0))
@@ -955,27 +1065,38 @@ internal class NvidiaAgent(
                     return@post Unit
                 }
 
-                // Global actions work everywhere regardless of controllable window.
                 when (action) {
-                    "home" -> {
-                        val ok = ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
-                        return@post done(ok)
+                    "home" -> return@post done(ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME))
+                    "back" -> return@post done(ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK))
+                    "recents" -> return@post done(ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS))
+                    "notifications" -> return@post done(ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS))
+                    "quick_settings" -> return@post done(ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS))
+                    "set_alarm" -> {
+                        val hour = p.optInt("hour", -1)
+                        val minute = p.optInt("minute", 0)
+                        val label = p.optString("label", "nano alarm")
+                        if (hour !in 0..23 || minute !in 0..59) return@post done(false)
+                        val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
+                            putExtra(AlarmClock.EXTRA_HOUR, hour)
+                            putExtra(AlarmClock.EXTRA_MINUTES, minute)
+                            putExtra(AlarmClock.EXTRA_MESSAGE, label)
+                            putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        return@post done(runCatching { ax.startActivity(intent); true }.getOrDefault(false))
                     }
-                    "back" -> {
-                        val ok = ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
-                        return@post done(ok)
-                    }
-                    "recents" -> {
-                        val ok = ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS)
-                        return@post done(ok)
-                    }
-                    "notifications" -> {
-                        val ok = ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS)
-                        return@post done(ok)
-                    }
-                    "quick_settings" -> {
-                        val ok = ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS)
-                        return@post done(ok)
+                    "search_web" -> {
+                        val q = p.optString("query", "").trim()
+                        if (q.isEmpty()) return@post done(false)
+                        val enc = URLEncoder.encode(q, "UTF-8")
+                        val engine = p.optString("engine", "google").lowercase(Locale.ROOT)
+                        val uri = if (engine == "youtube") {
+                            Uri.parse("https://www.youtube.com/results?search_query=$enc")
+                        } else {
+                            Uri.parse("https://www.google.com/search?q=$enc")
+                        }
+                        val intent = Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        return@post done(runCatching { ax.startActivity(intent); true }.getOrDefault(false))
                     }
                     "open_settings" -> {
                         val page = p.optString("page", "general").lowercase(Locale.ROOT)
@@ -989,8 +1110,7 @@ internal class NvidiaAgent(
                             else -> Settings.ACTION_SETTINGS
                         }
                         val intent = Intent(intentAction).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        val ok = runCatching { ax.startActivity(intent); true }.getOrDefault(false)
-                        return@post done(ok)
+                        return@post done(runCatching { ax.startActivity(intent); true }.getOrDefault(false))
                     }
                     "volume" -> {
                         val am = audioManager ?: return@post done(false)
@@ -1020,6 +1140,7 @@ internal class NvidiaAgent(
                             launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                             runCatching { ax.startActivity(launch); done(true) }.onFailure { done(false) }
                         } else {
+                            speak("I couldn't find $raw on your phone.")
                             done(false)
                         }
                         return@post
@@ -1031,7 +1152,6 @@ internal class NvidiaAgent(
                     return@post done(false)
                 }
 
-                // Move the cursor visually BEFORE checking window control, so the arrow always responds.
                 val preview = screenPoint(action, p)
                 if (preview != null) {
                     owner.moveCursor(preview.first, preview.second, press = false, travelMs = FLIGHT_MS)
@@ -1127,10 +1247,6 @@ internal class NvidiaAgent(
             }
         }
 
-    /**
-     * On-demand screenshot capture: attaches VirtualDisplay surface only during capture,
-     * then immediately detaches it so the phone stays smooth and cool while talking.
-     */
     private suspend fun captureScreenshotBase64(): String? {
         val reader = imageReader ?: return null
         val vd = virtualDisplay ?: return null
@@ -1142,7 +1258,7 @@ internal class NvidiaAgent(
             var image = reader.acquireLatestImage()
             val deadline = System.currentTimeMillis() + CAPTURE_WAIT_MS
             while (image == null && System.currentTimeMillis() < deadline && !closed) {
-                delay(30)
+                delay(25)
                 image = reader.acquireLatestImage()
             }
             if (image == null) return null
@@ -1253,10 +1369,19 @@ internal class NvidiaAgent(
             listOf(initialModel)
         }
 
+        val userIntro = if (userName().isNotEmpty()) {
+            "The user's name is ${userName()}. Address them warmly by name naturally in conversation."
+        } else ""
+
         val systemPrompt = """
-            You are nano, a fast on-device Android voice assistant and phone control agent.
+            You are nano, a fast, friendly real-time Android voice assistant and phone control agent.
+            $userIntro
             Use device_info to answer questions about battery, time, storage, RAM, network, model, or active app accurately.
-            Always include a short, natural spoken "say" string.
+            Always include a short, natural spoken "say" string so you talk to the user while doing work.
+            Understand natural human conversation: the user may describe what they want casually or indirectly.
+            Pick the exact matching app package from installed_apps before using open_app; never guess or open an unrelated app.
+            If no matching app is installed, tell the user honestly with action "done".
+            Never repeat an action that already succeeded in History.
             Output EXACTLY ONE raw JSON object with no markdown fences:
             - {"action":"tap","x":int,"y":int,"say":"short"}
             - {"action":"long_press","x":int,"y":int,"say":"short"}
@@ -1270,10 +1395,12 @@ internal class NvidiaAgent(
             - {"action":"recents","say":"short"}
             - {"action":"notifications","say":"short"}
             - {"action":"quick_settings","say":"short"}
+            - {"action":"search_web","engine":"google|youtube","query":"string","say":"short"}
+            - {"action":"set_alarm","hour":0,"minute":0,"label":"task","say":"short"}
             - {"action":"volume","direction":"up|down|mute|unmute","level":0,"say":"short"}
             - {"action":"open_settings","page":"general|wifi|bluetooth|display|sound|battery|apps","say":"short"}
             - {"action":"open_app","app":"App Name or package","say":"short"}
-            - {"action":"wait","ms":500,"say":"short"}
+            - {"action":"wait","ms":450,"say":"short"}
             - {"action":"done","say":"concise spoken answer"}
             Coordinates are in ${width}x${height}. Never enter passwords or payment info.
         """.trimIndent()
@@ -1285,6 +1412,10 @@ internal class NvidiaAgent(
             appendLine("Command: $safeGoal")
             appendLine("Step: $step/$maxSteps")
             appendLine("device_info: $deviceDetails")
+            if (step == 1) {
+                val apps = installedAppsList()
+                if (apps.isNotEmpty()) appendLine("installed_apps: $apps")
+            }
             if (safeHistory.isNotEmpty()) appendLine("History: ${safeHistory.joinToString(" | ")}")
             appendLine("UI: $uiElements")
         }
@@ -1346,7 +1477,7 @@ internal class NvidiaAgent(
                     if (code == 429 || code in 500..599) {
                         val errText = conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
                         lastError = IllegalStateException("${provider.displayName} HTTP $code: ${NvidiaKeyStore.extractErrorMessage(errText)}")
-                        if (attempt == 0) Thread.sleep(350L)
+                        if (attempt == 0) Thread.sleep(300L)
                         continue
                     }
                     if (code !in 200..299) {
@@ -1368,7 +1499,7 @@ internal class NvidiaAgent(
                     throw e
                 } catch (e: Exception) {
                     lastError = e
-                    if (attempt == 0) Thread.sleep(350L)
+                    if (attempt == 0) Thread.sleep(300L)
                 } finally {
                     conn.disconnect()
                 }
@@ -1423,6 +1554,7 @@ internal class NvidiaAgent(
 
     override fun close() {
         closed = true
+        autoScrolling = false
         currentJob?.cancel()
         scope.cancel()
         main.post {

@@ -654,6 +654,14 @@ class MainActivity : ComponentActivity() {
                 true
             }
         }
+        options.menu.add("Set alarm & task").setOnMenuItemClickListener {
+            showAlarmTaskDialog()
+            true
+        }
+        options.menu.add("Change your name").setOnMenuItemClickListener {
+            showNameDialog(required = false)
+            true
+        }
         options.menu.add(R.string.switch_account).setOnMenuItemClickListener {
             showApiKeyDialog(advanceToAccess = false)
             true
@@ -736,8 +744,115 @@ class MainActivity : ComponentActivity() {
     private fun isWidgetStart(source: Intent) = source.component?.className == "$packageName.WidgetStart" &&
         source.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0
 
+    private fun showNameDialog(required: Boolean) {
+        dialog?.dismiss()
+        val input = EditText(this).apply {
+            hint = "Enter your name"
+            setText(keys.userName())
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS
+            setSingleLine(true)
+        }
+        val pad = dp(20)
+        val wrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, dp(10), pad, dp(4))
+            addView(input)
+        }
+        val builder = AlertDialog.Builder(this)
+            .setTitle(if (required) "Welcome to nano" else "Your name")
+            .setMessage("Tell nano what to call you during conversations.")
+            .setView(wrap)
+            .setCancelable(!required)
+            .setPositiveButton("Save", null)
+        if (!required) builder.setNegativeButton(android.R.string.cancel, null)
+        val d = builder.create()
+        d.setOnShowListener {
+            d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val name = input.text.toString().trim()
+                if (name.isEmpty()) {
+                    input.error = "Please enter your name"
+                } else {
+                    keys.saveUserName(name)
+                    d.dismiss()
+                    Toast.makeText(this, "Hi $name!", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        dialog = d
+        d.show()
+    }
+
+    private fun showAlarmTaskDialog() {
+        dialog?.dismiss()
+        val picker = TimePicker(this).apply { setIs24HourView(false) }
+        val taskInput = EditText(this).apply {
+            hint = "Task for nano (e.g. Open YouTube, Check battery)"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            setSingleLine(true)
+        }
+        val alsoSystemAlarm = CheckBox(this).apply {
+            text = "Also set a phone Clock alarm"
+            isChecked = true
+        }
+        val pad = dp(16)
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, dp(8), pad, dp(4))
+            addView(picker)
+            addView(taskInput)
+            addView(alsoSystemAlarm)
+        }
+        val scroll = ScrollView(this).apply { addView(layout) }
+        dialog = AlertDialog.Builder(this)
+            .setTitle("Custom alarm & task")
+            .setView(scroll)
+            .setPositiveButton("Schedule") { _, _ ->
+                val hour = picker.hour
+                val minute = picker.minute
+                val taskText = taskInput.text.toString().trim()
+                val label = taskText.ifEmpty { "nano alarm" }
+                // Schedule in-app task alarm via AlarmManager.
+                val cal = java.util.Calendar.getInstance().apply {
+                    set(java.util.Calendar.HOUR_OF_DAY, hour)
+                    set(java.util.Calendar.MINUTE, minute)
+                    set(java.util.Calendar.SECOND, 0)
+                    set(java.util.Calendar.MILLISECOND, 0)
+                    if (timeInMillis <= System.currentTimeMillis()) {
+                        add(java.util.Calendar.DAY_OF_YEAR, 1)
+                    }
+                }
+                val alarmIntent = Intent(this, TaskAlarmReceiver::class.java).apply {
+                    putExtra(TaskAlarmReceiver.EXTRA_TASK, taskText)
+                    putExtra(TaskAlarmReceiver.EXTRA_LABEL, label)
+                }
+                val pi = android.app.PendingIntent.getBroadcast(
+                    this,
+                    (cal.timeInMillis and 0x7fff).toInt(),
+                    alarmIntent,
+                    android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
+                )
+                val am = getSystemService(android.app.AlarmManager::class.java)
+                runCatching { am?.setAndAllowWhileIdle(android.app.AlarmManager.RTC_WAKEUP, cal.timeInMillis, pi) }
+
+                if (alsoSystemAlarm.isChecked) {
+                    val sysAlarm = Intent(android.provider.AlarmClock.ACTION_SET_ALARM).apply {
+                        putExtra(android.provider.AlarmClock.EXTRA_HOUR, hour)
+                        putExtra(android.provider.AlarmClock.EXTRA_MINUTES, minute)
+                        putExtra(android.provider.AlarmClock.EXTRA_MESSAGE, label)
+                        putExtra(android.provider.AlarmClock.EXTRA_SKIP_UI, true)
+                    }
+                    runCatching { startActivity(sysAlarm) }
+                }
+                val formatted = String.format(java.util.Locale.getDefault(), "%02d:%02d", hour, minute)
+                Toast.makeText(this, "Scheduled "$label" for $formatted", Toast.LENGTH_LONG).show()
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         widgetStart = isWidgetStart(intent)
     }
 
@@ -745,6 +860,21 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         visible.value = this
         refresh()
+        if (keys.userName().isBlank() && (dialog == null || dialog?.isShowing != true)) {
+            showNameDialog(required = true)
+            return
+        }
+        val alarmTask = intent?.getStringExtra(TaskAlarmReceiver.EXTRA_TASK)?.trim().orEmpty()
+        if (alarmTask.isNotEmpty()) {
+            intent?.removeExtra(TaskAlarmReceiver.EXTRA_TASK)
+            val active = SkydiveForeground.active
+            if (active != null) {
+                active.runCommand(alarmTask)
+            } else {
+                message = "Scheduled task: $alarmTask — tap Start to run"
+                refresh()
+            }
+        }
         if (widgetStart) {
             widgetStart = false
             if (page == Page.HOME && !live && !pendingStart) {

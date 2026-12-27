@@ -90,6 +90,10 @@ class SkydiveForeground : android.app.Service() {
 
     internal fun showBanner(text: String): Boolean = controls?.announce(text) == true
 
+    internal fun runCommand(goal: String) {
+        if (active === this) agent?.runExternalCommand(goal)
+    }
+
     internal fun acknowledgeCursor() {
         if (active === this) controls?.acknowledge()
     }
@@ -192,7 +196,22 @@ class SkydiveForeground : android.app.Service() {
         try {
             when (method) {
                 "skydive_ink" -> done(controls?.draw(p, w, h) == true)
-                "type_text" -> done(SkydiveEditor.apply(ax, window, p, p.getString("text")))
+                "type_text" -> {
+                    val value = p.getString("text")
+                    val primary = SkydiveEditor.apply(ax, window, p, value)
+                    if (primary) done(true)
+                    else {
+                        val node = ax.findFocus(android.view.accessibility.AccessibilityNodeInfo.FOCUS_INPUT)
+                            ?.takeIf { it.isEditable && !it.isPassword }
+                            ?: findFirstEditable(ax.rootInActiveWindow)
+                        if (node != null) {
+                            val args = android.os.Bundle().apply {
+                                putCharSequence(android.view.accessibility.AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value)
+                            }
+                            done(node.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_SET_TEXT, args))
+                        } else done(false)
+                    }
+                }
                 "press_key" -> done(when (p.getString("key").lowercase()) {
                     "back","esc","escape","browser_back","browserback","alt+left" ->
                         ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
@@ -235,5 +254,19 @@ class SkydiveForeground : android.app.Service() {
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
+    private fun findFirstEditable(root: android.view.accessibility.AccessibilityNodeInfo?): android.view.accessibility.AccessibilityNodeInfo? {
+        if (root == null) return null
+        val q = ArrayDeque<android.view.accessibility.AccessibilityNodeInfo>()
+        q.add(root)
+        var visited = 0
+        while (q.isNotEmpty() && visited < 80) {
+            val n = q.removeFirst()
+            visited++
+            if (n.isEditable && n.isEnabled && !n.isPassword) return n
+            for (i in 0 until n.childCount) n.getChild(i)?.let(q::addLast)
+        }
+        return null
+    }
+
     override fun onDestroy() { end(); super.onDestroy() }
 }
