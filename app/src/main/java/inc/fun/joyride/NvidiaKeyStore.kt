@@ -4,34 +4,251 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties.*
 import android.util.Base64
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.URL
 import java.security.Key
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.spec.GCMParameterSpec
+import javax.net.ssl.HttpsURLConnection
 
-/** Encrypted local storage for the user's own NVIDIA NIM API key (BYOK) and selected model. */
+/**
+ * Encrypted local storage for the user's BYOK AI API keys across multiple providers
+ * (NVIDIA NIM, Google Gemini, OpenRouter, Groq, OpenAI, or any OpenAI-compatible endpoint).
+ */
 class NvidiaKeyStore(context: Context) {
+
+    enum class Provider(
+        val id: String,
+        val displayName: String,
+        val baseUrl: String,
+        val getKeyUrl: String,
+        val keyHint: String,
+        val defaultModel: String,
+        val presetModels: List<String>
+    ) {
+        NVIDIA(
+            id = "nvidia",
+            displayName = "NVIDIA NIM",
+            baseUrl = "https://integrate.api.nvidia.com/v1",
+            getKeyUrl = "https://build.nvidia.com/settings/api-keys",
+            keyHint = "nvapi-...",
+            defaultModel = "nvidia/nemotron-3.5-super-vl-120b-a12b",
+            presetModels = listOf(
+                "nvidia/nemotron-3.5-super-vl-120b-a12b",
+                "deepseek-ai/deepseek-v4.1-flash",
+                "meta/llama-3.2-90b-vision-instruct",
+                "meta/llama-3.2-11b-vision-instruct"
+            )
+        ),
+        GEMINI(
+            id = "gemini",
+            displayName = "Google Gemini",
+            baseUrl = "https://generativelanguage.googleapis.com/v1beta/openai",
+            getKeyUrl = "https://aistudio.google.com/apikey",
+            keyHint = "AIza...",
+            defaultModel = "gemini-2.5-flash",
+            presetModels = listOf(
+                "gemini-2.5-flash",
+                "gemini-2.5-pro",
+                "gemini-2.5-flash-lite",
+                "gemini-2.0-flash"
+            )
+        ),
+        OPENROUTER(
+            id = "openrouter",
+            displayName = "OpenRouter",
+            baseUrl = "https://openrouter.ai/api/v1",
+            getKeyUrl = "https://openrouter.ai/keys",
+            keyHint = "sk-or-v1-...",
+            defaultModel = "openrouter/free",
+            presetModels = listOf(
+                "openrouter/free",
+                "nvidia/nemotron-3.5-super-vl-120b-a12b:free",
+                "google/gemma-4-26b-a4b-it:free",
+                "meta-llama/llama-3.2-11b-vision-instruct",
+                "openai/gpt-4o-mini",
+                "anthropic/claude-3.5-sonnet"
+            )
+        ),
+        GROQ(
+            id = "groq",
+            displayName = "Groq",
+            baseUrl = "https://api.groq.com/openai/v1",
+            getKeyUrl = "https://console.groq.com/keys",
+            keyHint = "gsk_...",
+            defaultModel = "meta-llama/llama-4-scout-17b-16e-instruct",
+            presetModels = listOf(
+                "meta-llama/llama-4-scout-17b-16e-instruct",
+                "llama-3.3-70b-versatile",
+                "llama-3.1-8b-instant"
+            )
+        ),
+        OPENAI(
+            id = "openai",
+            displayName = "OpenAI",
+            baseUrl = "https://api.openai.com/v1",
+            getKeyUrl = "https://platform.openai.com/api-keys",
+            keyHint = "sk-...",
+            defaultModel = "gpt-4o-mini",
+            presetModels = listOf(
+                "gpt-4o-mini",
+                "gpt-4o"
+            )
+        ),
+        CUSTOM(
+            id = "custom",
+            displayName = "Custom (OpenAI-compatible)",
+            baseUrl = "",
+            getKeyUrl = "https://openrouter.ai/keys",
+            keyHint = "API key (Bearer token)",
+            defaultModel = "",
+            presetModels = emptyList()
+        );
+
+        companion object {
+            fun fromId(id: String?): Provider =
+                entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: NVIDIA
+        }
+    }
+
     companion object {
         const val DEFAULT_MODEL = "nvidia/nemotron-3.5-super-vl-120b-a12b"
         const val API_BASE_URL = "https://integrate.api.nvidia.com/v1"
         const val GET_KEY_URL = "https://build.nvidia.com/settings/api-keys"
+        val PRESET_MODELS = Provider.NVIDIA.presetModels
 
-        val PRESET_MODELS = listOf(
-            "nvidia/nemotron-3.5-super-vl-120b-a12b",
-            "deepseek-ai/deepseek-v4.1-flash",
-            "meta/llama-3.2-90b-vision-instruct",
-            "meta/llama-3.2-11b-vision-instruct"
-        )
+        /**
+         * Performs a lightweight test request against the provider's OpenAI-compatible
+         * /chat/completions endpoint. Must be called off the main thread.
+         */
+        fun testConnection(
+            provider: Provider,
+            rawApiKey: String,
+            rawModel: String,
+            rawCustomBaseUrl: String = ""
+        ): Pair<Boolean, String> {
+            val apiKey = rawApiKey.trim()
+            if (apiKey.isEmpty()) return false to "API key cannot be empty."
+
+            val baseUrl = (if (provider == Provider.CUSTOM) rawCustomBaseUrl else provider.baseUrl)
+                .trim().trimEnd('/')
+            if (baseUrl.isEmpty() || !baseUrl.startsWith("https://")) {
+                return false to "Enter a valid https:// base URL."
+            }
+
+            val model = rawModel.trim().ifEmpty { provider.defaultModel }
+            if (model.isEmpty()) return false to "Enter a model ID."
+
+            val body = JSONObject()
+                .put("model", model)
+                .put("max_tokens", 16)
+                .put("temperature", 0)
+                .put(
+                    "messages",
+                    JSONArray().put(
+                        JSONObject()
+                            .put("role", "user")
+                            .put("content", "Reply with OK.")
+                    )
+                )
+
+            val endpoint = "$baseUrl/chat/completions"
+            val conn = try {
+                (URL(endpoint).openConnection() as HttpsURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 12_000
+                    readTimeout = 20_000
+                    doOutput = true
+                    setRequestProperty("Authorization", "Bearer $apiKey")
+                    setRequestProperty("Content-Type", "application/json")
+                    setRequestProperty("Accept", "application/json")
+                    if (provider == Provider.OPENROUTER) {
+                        setRequestProperty("HTTP-Referer", "https://github.com/momentdevotional-lab/Joynvidia")
+                        setRequestProperty("X-Title", "Joyride")
+                    }
+                }
+            } catch (e: Exception) {
+                return false to "Invalid URL or network error: ${e.message ?: e.javaClass.simpleName}"
+            }
+
+            return try {
+                conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+                val code = conn.responseCode
+                if (code in 200..299) {
+                    true to "Connected! $model responded (HTTP $code)."
+                } else {
+                    val errBody = conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                    val parsed = extractErrorMessage(errBody)
+                    false to "HTTP $code: $parsed"
+                }
+            } catch (e: Exception) {
+                false to "Connection failed: ${e.message ?: e.javaClass.simpleName}"
+            } finally {
+                conn.disconnect()
+            }
+        }
+
+        fun extractErrorMessage(raw: String): String {
+            if (raw.isBlank()) return "Empty error response"
+            return runCatching {
+                val json = JSONObject(raw)
+                when {
+                    json.has("error") -> {
+                        val err = json.get("error")
+                        when (err) {
+                            is JSONObject -> err.optString("message", err.toString())
+                            else -> err.toString()
+                        }
+                    }
+                    json.has("detail") -> json.optString("detail")
+                    json.has("message") -> json.optString("message")
+                    else -> raw
+                }
+            }.getOrDefault(raw).replace('\n', ' ').trim().take(160)
+        }
     }
 
     private val store = context.getSharedPreferences("nvidia_account", Context.MODE_PRIVATE)
     private val alias = "joyride.nvidia"
 
-    val hasKey: Boolean get() = store.contains("api_key")
+    init {
+        migrateLegacyKeyIfNeeded()
+    }
 
-    private fun key(): Key {
+    private fun migrateLegacyKeyIfNeeded() {
+        val legacyKey = store.getString("api_key", null) ?: return
+        if (!store.contains(keyPref(Provider.NVIDIA))) {
+            val legacyModel = store.getString("model", null)
+            val editor = store.edit()
+                .putString(keyPref(Provider.NVIDIA), legacyKey)
+                .putString("active_provider", Provider.NVIDIA.id)
+            if (!legacyModel.isNullOrBlank()) {
+                editor.putString(modelPref(Provider.NVIDIA), legacyModel.trim())
+            }
+            editor.remove("api_key").remove("model").apply()
+        }
+    }
+
+    private fun keyPref(provider: Provider) = "api_key_${provider.id}"
+    private fun modelPref(provider: Provider) = "model_${provider.id}"
+    private fun baseUrlPref() = "custom_base_url"
+
+    val activeProvider: Provider
+        get() = Provider.fromId(store.getString("active_provider", Provider.NVIDIA.id))
+
+    val hasKey: Boolean
+        get() = !apiKey().isNullOrBlank()
+
+    fun hasKeyFor(provider: Provider): Boolean = !apiKey(provider).isNullOrBlank()
+
+    private fun key(recreate: Boolean = false): Key {
         val keys = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        if (recreate) {
+            runCatching { keys.deleteEntry(alias) }
+        }
         return keys.getKey(alias, null) ?: KeyGenerator.getInstance("AES", "AndroidKeyStore").run {
             init(
                 KeyGenParameterSpec.Builder(alias, PURPOSE_ENCRYPT or PURPOSE_DECRYPT)
@@ -43,37 +260,74 @@ class NvidiaKeyStore(context: Context) {
         }
     }
 
-    fun save(rawApiKey: String, selectedModel: String = model()) {
-        val trimmedKey = rawApiKey.trim()
-        require(trimmedKey.isNotEmpty()) { "API key cannot be empty" }
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, key())
-        val encrypted = cipher.iv + cipher.doFinal(trimmedKey.toByteArray(Charsets.UTF_8))
-        val modelToSave = selectedModel.trim().ifEmpty { DEFAULT_MODEL }
-        check(
-            store.edit()
-                .putString("api_key", Base64.encodeToString(encrypted, Base64.NO_WRAP))
-                .putString("model", modelToSave)
-                .commit()
-        )
+    private fun encrypt(plain: String): String {
+        return try {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, key())
+            Base64.encodeToString(cipher.iv + cipher.doFinal(plain.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP)
+        } catch (_: Exception) {
+            // Recreate keystore entry if invalidated by OS / lock-screen change.
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, key(recreate = true))
+            Base64.encodeToString(cipher.iv + cipher.doFinal(plain.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP)
+        }
     }
 
-    fun saveModel(selectedModel: String) {
-        val modelToSave = selectedModel.trim().ifEmpty { DEFAULT_MODEL }
-        store.edit().putString("model", modelToSave).apply()
-    }
-
-    fun apiKey(): String? {
-        val encoded = store.getString("api_key", null) ?: return null
+    private fun decrypt(encoded: String?): String? {
+        if (encoded.isNullOrBlank()) return null
         return runCatching {
             val data = Base64.decode(encoded, Base64.NO_WRAP)
+            if (data.size <= 12) return null
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, data.copyOf(12)))
             String(cipher.doFinal(data, 12, data.size - 12), Charsets.UTF_8).trim().ifEmpty { null }
         }.getOrNull()
     }
 
-    fun model(): String = store.getString("model", null)?.trim().takeUnless { it.isNullOrEmpty() } ?: DEFAULT_MODEL
+    fun save(
+        rawApiKey: String,
+        selectedModel: String = model(),
+        provider: Provider = activeProvider,
+        customBaseUrl: String = customBaseUrl()
+    ) {
+        val trimmedKey = rawApiKey.trim()
+        require(trimmedKey.isNotEmpty()) { "API key cannot be empty" }
+        val modelToSave = selectedModel.trim().ifEmpty { provider.defaultModel }
+        val editor = store.edit()
+            .putString("active_provider", provider.id)
+            .putString(keyPref(provider), encrypt(trimmedKey))
+            .putString(modelPref(provider), modelToSave)
+        if (provider == Provider.CUSTOM) {
+            editor.putString(baseUrlPref(), customBaseUrl.trim().trimEnd('/'))
+        }
+        check(editor.commit())
+    }
+
+    fun saveActiveProvider(provider: Provider) {
+        store.edit().putString("active_provider", provider.id).apply()
+    }
+
+    fun saveModel(selectedModel: String, provider: Provider = activeProvider) {
+        val modelToSave = selectedModel.trim().ifEmpty { provider.defaultModel }
+        store.edit().putString(modelPref(provider), modelToSave).apply()
+    }
+
+    fun apiKey(provider: Provider = activeProvider): String? =
+        decrypt(store.getString(keyPref(provider), null))
+
+    fun model(provider: Provider = activeProvider): String =
+        store.getString(modelPref(provider), null)
+            ?.trim()
+            ?.takeUnless { it.isNullOrEmpty() }
+            ?: provider.defaultModel
+
+    fun customBaseUrl(): String =
+        store.getString(baseUrlPref(), "").orEmpty().trim().trimEnd('/')
+
+    fun baseUrl(provider: Provider = activeProvider): String =
+        (if (provider == Provider.CUSTOM) customBaseUrl() else provider.baseUrl).trimEnd('/')
+
+    fun getKeyUrl(provider: Provider = activeProvider): String = provider.getKeyUrl
 
     fun clear() {
         store.edit().clear().apply()

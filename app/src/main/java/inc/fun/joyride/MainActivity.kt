@@ -117,7 +117,7 @@ class MainActivity : ComponentActivity() {
             Page.ACCESS -> SetupView(this, true, ::goBack, ::enableAccess, ::skip)
             Page.HOME -> HomeView(this, {
                 if (live) SkydiveForeground.active?.end() else startVoice()
-            }, ::options) { browse(Uri.parse(NvidiaKeyStore.GET_KEY_URL)) }
+            }, ::options) { browse(Uri.parse(keys.getKeyUrl())) }
         }
         pages.addView(screen, MATCH_PARENT, MATCH_PARENT)
         if (intro != null) {
@@ -161,13 +161,14 @@ class MainActivity : ComponentActivity() {
         if (page == Page.ACCESS && (accessStep != AccessStep.INTRO || pendingStart) && controlsEnabled) return finishSetup()
         when (val view = current) {
             is SetupView -> if (page == Page.SIGN_IN) {
-                val title = "Powered by NVIDIA NIM"
+                val provider = keys.activeProvider
+                val title = "Connect your AI model"
                 val detail = if (keys.hasKey) {
-                    "Key saved locally (model: ${keys.model()}). Tap Continue to finish setup."
+                    "${provider.displayName} connected (model: ${keys.model(provider)}). Tap Continue to finish setup."
                 } else {
                     getString(R.string.sharing_notice)
                 }
-                view.show(title, detail, if (keys.hasKey) "Continue" else "Enter NVIDIA API key")
+                view.show(title, detail, if (keys.hasKey) "Continue" else "Add API key & model")
             } else {
                 val title = "I can use any app you ask me to"
                 val controls = getString(R.string.controls_name)
@@ -219,69 +220,197 @@ class MainActivity : ComponentActivity() {
 
     private fun showApiKeyDialog(advanceToAccess: Boolean) {
         dialog?.dismiss()
+        val providers = NvidiaKeyStore.Provider.entries
+        var selectedProvider = keys.activeProvider
+
+        val scroll = ScrollView(this)
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             val pad = dp(20)
-            setPadding(pad, dp(12), pad, 0)
+            setPadding(pad, dp(12), pad, dp(8))
+        }
+        scroll.addView(layout)
+
+        val providerLabel = TextView(this).apply {
+            text = "AI provider:"
+            textSize = 13f
+            setPadding(0, 0, 0, dp(4))
+        }
+        val providerSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(
+                this@MainActivity,
+                android.R.layout.simple_spinner_dropdown_item,
+                providers.map { it.displayName }
+            )
+            setSelection(providers.indexOf(selectedProvider).coerceAtLeast(0))
         }
 
         val hintLabel = TextView(this).apply {
-            text = "Paste your own nvapi- key (stored encrypted on-device, never sent anywhere except NVIDIA NIM):"
-            textSize = 13f
-            setPadding(0, 0, 0, dp(8))
+            textSize = 12f
+            setPadding(0, dp(10), 0, dp(4))
         }
         val keyInput = EditText(this).apply {
-            hint = "nvapi-..."
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             setSingleLine(true)
-            setText(keys.apiKey().orEmpty())
+        }
+        val showKeyCheck = CheckBox(this).apply {
+            text = "Show API key"
+            textSize = 12f
+            setOnCheckedChangeListener { _, checked ->
+                val cursor = keyInput.selectionStart
+                keyInput.inputType = if (checked) {
+                    InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+                } else {
+                    InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                }
+                keyInput.setSelection(cursor.coerceIn(0, keyInput.text.length))
+            }
+        }
+
+        val baseUrlLabel = TextView(this).apply {
+            text = "Custom OpenAI-compatible Base URL:"
+            textSize = 12f
+            setPadding(0, dp(10), 0, dp(4))
+        }
+        val baseUrlInput = EditText(this).apply {
+            hint = "https://api.example.com/v1"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            setSingleLine(true)
+            setText(keys.customBaseUrl())
         }
 
         val modelLabel = TextView(this).apply {
-            text = "Vision model:"
+            text = "Vision / chat model:"
             textSize = 13f
-            setPadding(0, dp(14), 0, dp(4))
+            setPadding(0, dp(12), 0, dp(4))
         }
-        val modelSpinner = Spinner(this).apply {
-            val adapter = ArrayAdapter(
-                this@MainActivity,
-                android.R.layout.simple_spinner_dropdown_item,
-                NvidiaKeyStore.PRESET_MODELS
-            )
-            this.adapter = adapter
-            val currentIdx = NvidiaKeyStore.PRESET_MODELS.indexOf(keys.model())
-            if (currentIdx >= 0) setSelection(currentIdx)
-        }
+        val modelSpinner = Spinner(this)
         val customModel = EditText(this).apply {
             hint = "Optional custom model ID"
             setSingleLine(true)
-            val saved = keys.model()
-            if (saved !in NvidiaKeyStore.PRESET_MODELS) setText(saved)
         }
 
+        val statusText = TextView(this).apply {
+            textSize = 12f
+            setPadding(0, dp(10), 0, 0)
+            visibility = View.GONE
+        }
+        val testButton = Button(this).apply {
+            text = "Test API key"
+            isAllCaps = false
+        }
+
+        fun bindProvider(p: NvidiaKeyStore.Provider) {
+            selectedProvider = p
+            hintLabel.text = "Paste your ${p.displayName} API key (encrypted on this device):"
+            keyInput.hint = p.keyHint
+            keyInput.setText(keys.apiKey(p).orEmpty())
+
+            val isCustom = p == NvidiaKeyStore.Provider.CUSTOM
+            baseUrlLabel.visibility = if (isCustom) View.VISIBLE else View.GONE
+            baseUrlInput.visibility = if (isCustom) View.VISIBLE else View.GONE
+            if (isCustom) baseUrlInput.setText(keys.customBaseUrl())
+
+            val presets = p.presetModels
+            modelSpinner.visibility = if (presets.isNotEmpty()) View.VISIBLE else View.GONE
+            if (presets.isNotEmpty()) {
+                modelSpinner.adapter = ArrayAdapter(
+                    this@MainActivity,
+                    android.R.layout.simple_spinner_dropdown_item,
+                    presets
+                )
+                val saved = keys.model(p)
+                val idx = presets.indexOf(saved)
+                if (idx >= 0) {
+                    modelSpinner.setSelection(idx)
+                    customModel.setText("")
+                } else {
+                    customModel.setText(saved)
+                }
+            } else {
+                customModel.setText(keys.model(p))
+            }
+            statusText.visibility = View.GONE
+        }
+
+        bindProvider(selectedProvider)
+
+        providerSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                val chosen = providers.getOrNull(position) ?: return
+                if (chosen != selectedProvider) bindProvider(chosen)
+            }
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
+
+        fun currentModelChoice(): String =
+            customModel.text.toString().trim()
+                .ifEmpty {
+                    if (modelSpinner.visibility == View.VISIBLE) {
+                        modelSpinner.selectedItem?.toString().orEmpty()
+                    } else ""
+                }
+                .ifEmpty { selectedProvider.defaultModel }
+
+        testButton.setOnClickListener {
+            val enteredKey = keyInput.text.toString().trim()
+            val chosenModel = currentModelChoice()
+            val customUrl = baseUrlInput.text.toString().trim()
+            val providerSnapshot = selectedProvider
+
+            testButton.isEnabled = false
+            testButton.text = "Testing…"
+            statusText.visibility = View.VISIBLE
+            statusText.setTextColor(Color.DKGRAY)
+            statusText.text = "Checking ${providerSnapshot.displayName}…"
+
+            Thread {
+                val (ok, detail) = NvidiaKeyStore.testConnection(providerSnapshot, enteredKey, chosenModel, customUrl)
+                main.post {
+                    testButton.isEnabled = true
+                    testButton.text = "Test API key"
+                    statusText.setTextColor(if (ok) Color.rgb(0, 128, 0) else Color.rgb(190, 0, 0))
+                    statusText.text = detail
+                }
+            }.start()
+        }
+
+        layout.addView(providerLabel)
+        layout.addView(providerSpinner)
         layout.addView(hintLabel)
         layout.addView(keyInput)
+        layout.addView(showKeyCheck)
+        layout.addView(baseUrlLabel)
+        layout.addView(baseUrlInput)
         layout.addView(modelLabel)
         layout.addView(modelSpinner)
         layout.addView(customModel)
+        layout.addView(testButton)
+        layout.addView(statusText)
 
         dialog = AlertDialog.Builder(this)
-            .setTitle("NVIDIA API key & model")
-            .setView(layout)
-            .setNeutralButton("Get free key") { _, _ ->
-                browse(Uri.parse(NvidiaKeyStore.GET_KEY_URL))
+            .setTitle("AI provider, API key & model")
+            .setView(scroll)
+            .setNeutralButton("Get key") { _, _ ->
+                browse(Uri.parse(selectedProvider.getKeyUrl))
             }
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton("Save") { _, _ ->
                 val enteredKey = keyInput.text.toString().trim()
-                val chosenModel = customModel.text.toString().trim()
-                    .ifEmpty { modelSpinner.selectedItem?.toString() ?: NvidiaKeyStore.DEFAULT_MODEL }
+                val chosenModel = currentModelChoice()
+                val customUrl = baseUrlInput.text.toString().trim()
                 if (enteredKey.isEmpty()) {
                     Toast.makeText(this, "API key cannot be empty.", Toast.LENGTH_SHORT).show()
                     return@setPositiveButton
                 }
-                keys.save(enteredKey, chosenModel)
-                Toast.makeText(this, "Saved NVIDIA API key.", Toast.LENGTH_SHORT).show()
+                if (selectedProvider == NvidiaKeyStore.Provider.CUSTOM &&
+                    (!customUrl.startsWith("https://") || chosenModel.isEmpty())
+                ) {
+                    Toast.makeText(this, "Enter a valid https:// Base URL and model ID.", Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+                keys.save(enteredKey, chosenModel, selectedProvider, customUrl)
+                Toast.makeText(this, "Saved ${selectedProvider.displayName} key.", Toast.LENGTH_SHORT).show()
                 if (advanceToAccess) show(Page.ACCESS) else refresh()
             }
             .show()
