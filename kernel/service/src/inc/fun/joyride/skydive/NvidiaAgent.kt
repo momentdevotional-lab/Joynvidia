@@ -68,15 +68,15 @@ internal class NvidiaAgent(
         private const val MAX_IMAGE_WIDTH = 480
         private const val JPEG_QUALITY = 52
         private const val MAX_STEPS_PER_COMMAND = 12
-        private const val MAX_UI_NODES = 65
-        private const val CONNECT_TIMEOUT_MS = 8_000
-        private const val READ_TIMEOUT_MS = 22_000
-        private const val ECHO_GUARD_MS = 120L
-        private const val CAPTURE_WAIT_MS = 240L
-        private const val MAX_TOKENS = 320
+        private const val MAX_UI_NODES = 40
+        private const val CONNECT_TIMEOUT_MS = 6_000
+        private const val READ_TIMEOUT_MS = 15_000
+        private const val ECHO_GUARD_MS = 80L
+        private const val CAPTURE_WAIT_MS = 180L
+        private const val MAX_TOKENS = 160
         private const val MAX_TTS_WAIT_MS = 8_000L
-        private const val FLIGHT_MS = 180L
-        private const val STEP_SETTLE_MS = 160L
+        private const val FLIGHT_MS = 150L
+        private const val STEP_SETTLE_MS = 130L
         private const val DUPLICATE_CMD_WINDOW_MS = 1_500L
 
         private val APP_ALIASES = mapOf(
@@ -172,6 +172,7 @@ internal class NvidiaAgent(
         try {
             setupProjection()
             owner.setFrameSize(captureWidth, captureHeight)
+            scope.launch { preloadInstalledApps() }
             setupTts()
             if (initialTask.isNotBlank()) {
                 owner.connected(voice = false)
@@ -618,9 +619,9 @@ internal class NvidiaAgent(
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
             // Fast silence thresholds for second-to-second conversation.
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 750L)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 500L)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 550L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 550L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 400L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 450L)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
         }
         runCatching {
@@ -675,18 +676,139 @@ internal class NvidiaAgent(
     }
 
     /**
-     * Only intercepts continuous scrolling locally so natural user speech always flows to the AI
-     * for true conversational understanding of any request.
+     * Ultra-fast on-device router (< 50ms, zero AI call) for system/installed apps, device info,
+     * alarms, search, typing, scrolling, and cursor commands. Anything conversational or indirect
+     * falls through to the AI for full natural-language understanding.
      */
     private fun tryInstantCommand(goal: String): Pair<String, JSONObject>? {
-        val g = goal.trim().lowercase(Locale.ROOT).replace(Regex("[.!?]+$"), "").trim()
+        val trimmed = goal.trim()
+        val g = trimmed.lowercase(Locale.ROOT).replace(Regex("[.!?]+$"), "").trim()
+        val name = namePrefix()
+
+        // Continuous scroll
         if (g == "keep scrolling" || g == "auto scroll" || g == "scroll down continuously" || g == "keep scrolling down") {
             return "auto_scroll" to JSONObject().put("direction", "down").put("say", "Scrolling down, ${if (userName().isNotEmpty()) "${userName()} — " else ""}say stop anytime.")
         }
         if (g == "keep scrolling up" || g == "scroll up continuously") {
             return "auto_scroll" to JSONObject().put("direction", "up").put("say", "Scrolling up, ${if (userName().isNotEmpty()) "${userName()} — " else ""}say stop anytime.")
         }
-        return null
+
+        // List installed/system apps without AI
+        if (g == "what apps do i have" || g == "list apps" || g == "show apps" || g == "installed apps" || g == "read apps" || g == "system apps") {
+            val apps = cachedApps.ifEmpty { preloadInstalledApps() }
+            val sysCount = apps.count { it.isSystem }
+            val userCount = apps.size - sysCount
+            val sample = apps.take(12).joinToString(", ") { it.label }
+            return "done" to JSONObject().put(
+                "say",
+                "${name}you have ${apps.size} launchable apps ($sysCount system, $userCount installed), including $sample."
+            )
+        }
+
+        // Alarm command
+        parseAlarmCommand(trimmed)?.let { return "set_alarm" to it }
+
+        // Direct YouTube / Google search
+        Regex("^(?:search|find|play)\\s+(.+?)\\s+(?:on|in)\\s+youtube$").find(g)?.let {
+            val q = it.groupValues[1].trim()
+            return "search_web" to JSONObject().put("engine", "youtube").put("query", q).put("say", "Searching YouTube for $q.")
+        }
+        Regex("^search\\s+youtube\\s+(?:for\\s+)?(.+)$").find(g)?.let {
+            val q = it.groupValues[1].trim()
+            return "search_web" to JSONObject().put("engine", "youtube").put("query", q).put("say", "Searching YouTube for $q.")
+        }
+        Regex("^(?:search|google|search for|look up)\\s+(.+)$").find(g)?.let {
+            val q = it.groupValues[1].trim()
+            if (q.isNotEmpty() && !q.startsWith("settings")) {
+                return "search_web" to JSONObject().put("engine", "google").put("query", q).put("say", "Searching for $q.")
+            }
+        }
+
+        // Direct typing
+        Regex("^(?:type|write)\\s+(.+)$", RegexOption.IGNORE_CASE).find(trimmed)?.let {
+            val txt = it.groupValues[1].trim().removeSurrounding("\"")
+            if (txt.isNotEmpty()) return "type" to JSONObject().put("text", txt).put("say", "Typing now.")
+        }
+
+        // Direct open of any real installed or system app (falls through to AI if not exact/clear!)
+        Regex("^(?:open|launch|start|go to)\\s+(.+)$").find(g)?.let {
+            val target = it.groupValues[1].trim()
+            if (!target.contains(" and ") && !target.contains(" then ")) {
+                when (target) {
+                    "notifications" -> return "notifications" to JSONObject().put("say", "Opening notifications.")
+                    "quick settings" -> return "quick_settings" to JSONObject().put("say", "Opening quick settings.")
+                    "recents", "recent apps" -> return "recents" to JSONObject().put("say", "Opening recent apps.")
+                    "wifi settings", "wi-fi settings" -> return "open_settings" to JSONObject().put("page", "wifi").put("say", "Opening Wi-Fi settings.")
+                    "bluetooth settings" -> return "open_settings" to JSONObject().put("page", "bluetooth").put("say", "Opening Bluetooth settings.")
+                    "display settings", "brightness settings" -> return "open_settings" to JSONObject().put("page", "display").put("say", "Opening display settings.")
+                    "battery settings" -> return "open_settings" to JSONObject().put("page", "battery").put("say", "Opening battery settings.")
+                    "sound settings" -> return "open_settings" to JSONObject().put("page", "sound").put("say", "Opening sound settings.")
+                    "app settings", "apps settings" -> return "open_settings" to JSONObject().put("page", "apps").put("say", "Opening app settings.")
+                }
+                val pkg = resolveAppPackage(target)
+                if (pkg != null) {
+                    val label = cachedApps.firstOrNull { it.pkg == pkg }?.label ?: target
+                    return "open_app" to JSONObject().put("package", pkg).put("say", "Opening $label.")
+                }
+            }
+        }
+
+        return when {
+            g == "go home" || g == "home" || g == "home screen" ->
+                "home" to JSONObject().put("say", "Going home.")
+            g == "go back" || g == "back" ->
+                "back" to JSONObject().put("say", "Going back.")
+            g == "recent apps" || g == "recents" || g == "show recents" ->
+                "recents" to JSONObject().put("say", "Opening recents.")
+            g == "notifications" || g == "show notifications" ->
+                "notifications" to JSONObject().put("say", "Opening notifications.")
+            g == "quick settings" ->
+                "quick_settings" to JSONObject().put("say", "Opening quick settings.")
+            g == "volume up" || g == "increase volume" || g == "louder" ->
+                "volume" to JSONObject().put("direction", "up").put("say", "Volume up.")
+            g == "volume down" || g == "decrease volume" || g == "quieter" ->
+                "volume" to JSONObject().put("direction", "down").put("say", "Volume down.")
+            g == "mute" || g == "mute volume" ->
+                "volume" to JSONObject().put("direction", "mute").put("say", "Muted.")
+            g == "unmute" || g == "unmute volume" ->
+                "volume" to JSONObject().put("direction", "unmute").put("say", "Unmuted.")
+            g == "scroll down" ->
+                "scroll" to JSONObject().put("direction", "down").put("say", "Scrolling down.")
+            g == "scroll up" ->
+                "scroll" to JSONObject().put("direction", "up").put("say", "Scrolling up.")
+            g == "move cursor to center" || g == "cursor center" ->
+                "cursor_move" to JSONObject().put("x", captureWidth / 2).put("y", captureHeight / 2).put("press", true).put("say", "Center.")
+            g == "move cursor to top" || g == "cursor top" ->
+                "cursor_move" to JSONObject().put("x", captureWidth / 2).put("y", (captureHeight * 0.12).toInt()).put("press", true).put("say", "Top.")
+            g == "move cursor to bottom" || g == "cursor bottom" ->
+                "cursor_move" to JSONObject().put("x", captureWidth / 2).put("y", (captureHeight * 0.88).toInt()).put("press", true).put("say", "Bottom.")
+            g == "move cursor left" || g == "cursor left" ->
+                "cursor_move" to JSONObject().put("x", (captureWidth * 0.15).toInt()).put("y", captureHeight / 2).put("press", true).put("say", "Left.")
+            g == "move cursor right" || g == "cursor right" ->
+                "cursor_move" to JSONObject().put("x", (captureWidth * 0.85).toInt()).put("y", captureHeight / 2).put("press", true).put("say", "Right.")
+            g.contains("battery") && (g.contains("level") || g.contains("percent") || g.contains("status") || g.startsWith("what") || g.startsWith("how much") || g == "battery") -> {
+                val info = readBatteryInfo()
+                "done" to JSONObject().put("say", "${name}battery is ${info.first}%${if (info.second) " and charging" else ""}.")
+            }
+            g == "what time is it" || g == "time" || g == "current time" -> {
+                val t = SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date())
+                "done" to JSONObject().put("say", "${name}it's $t.")
+            }
+            g == "what date is it" || g == "what's the date" || g == "today's date" || g == "date" -> {
+                val d = SimpleDateFormat("EEEE, MMMM d", Locale.getDefault()).format(Date())
+                "done" to JSONObject().put("say", "${name}today is $d.")
+            }
+            g.contains("device info") || g.contains("phone details") || g.contains("phone info") || g == "what phone is this" -> {
+                val d = collectDeviceDetails(runCatching { ax.target()?.app }.getOrNull())
+                val reply = "${name}${d.optString("manufacturer")} ${d.optString("model")}, Android ${d.optString("android_version")}, battery ${d.optInt("battery_pct")}%, ${d.optString("network")}, ${d.optLong("ram_free_mb")} MB RAM free, ${d.optLong("storage_free_gb")} GB storage free."
+                "done" to JSONObject().put("say", reply)
+            }
+            g == "what is my name" || g == "what's my name" || g == "who am i" -> {
+                val u = userName()
+                "done" to JSONObject().put("say", if (u.isNotEmpty()) "Your name is $u." else "You haven't told me your name yet.")
+            }
+            else -> null
+        }
     }
 
     private fun likelyNeedsScreenshot(goal: String): Boolean {
@@ -765,58 +887,51 @@ internal class NvidiaAgent(
             .put("active_app", activeAppName)
     }
 
+    private data class AppEntry(val label: String, val labelLower: String, val pkg: String, val isSystem: Boolean)
+    @Volatile private var cachedApps: List<AppEntry> = emptyList()
     @Volatile private var cachedAppsList: String = ""
 
-    /** Lists actually installed launchable apps so the AI chooses exact real packages instead of guessing. */
+    /** Pre-indexes both system and user-installed launchable apps off the main thread for instant local lookup. */
+    private fun preloadInstalledApps(): List<AppEntry> {
+        val pm = owner.packageManager
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val resolved = runCatching { pm.queryIntentActivities(intent, 0) }.getOrDefault(emptyList())
+        val entries = resolved.mapNotNull { info ->
+            val pkg = info.activityInfo?.packageName ?: return@mapNotNull null
+            val label = runCatching { info.loadLabel(pm).toString().trim() }.getOrDefault("")
+            if (label.isEmpty()) return@mapNotNull null
+            val flags = info.activityInfo?.applicationInfo?.flags ?: 0
+            val isSys = (flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0
+            AppEntry(label, label.lowercase(Locale.ROOT), pkg, isSys)
+        }.distinctBy { it.pkg }.sortedBy { it.labelLower }
+        cachedApps = entries
+        cachedAppsList = entries.take(40).joinToString(", ") { "${it.label}=${it.pkg}" }
+        return entries
+    }
+
     private fun installedAppsList(): String {
         val existing = cachedAppsList
         if (existing.isNotEmpty()) return existing
-        val pm = owner.packageManager
-        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        val apps = runCatching { pm.queryIntentActivities(intent, 0) }.getOrDefault(emptyList())
-        val formatted = apps
-            .mapNotNull { info ->
-                val pkg = info.activityInfo?.packageName ?: return@mapNotNull null
-                val label = runCatching { info.loadLabel(pm).toString().trim() }.getOrDefault("")
-                if (label.isEmpty()) null else "$label=$pkg"
-            }
-            .distinct()
-            .sorted()
-            .take(65)
-            .joinToString(", ")
-        cachedAppsList = formatted
-        return formatted
+        preloadInstalledApps()
+        return cachedAppsList
     }
 
-    /** Strict app resolver: exact package -> alias map -> exact label -> exact word match. Never opens a wrong app. */
+    /** Strict instant app resolver using pre-indexed installed + system apps. Never opens a wrong app. */
     private fun resolveAppPackage(query: String): String? {
         val clean = query.trim()
         if (clean.isEmpty()) return null
-        val pm = owner.packageManager
-
-        // 1. Exact package name
-        if (clean.contains('.') && pm.getLaunchIntentForPackage(clean) != null) return clean
-
+        val apps = cachedApps.ifEmpty { preloadInstalledApps() }
+        if (clean.contains('.')) {
+            apps.firstOrNull { it.pkg == clean }?.let { return it.pkg }
+            if (owner.packageManager.getLaunchIntentForPackage(clean) != null) return clean
+        }
         val lower = clean.lowercase(Locale.ROOT)
-        // 2. Curated popular app alias map
         APP_ALIASES[lower]?.let { pkg ->
-            if (pm.getLaunchIntentForPackage(pkg) != null) return pkg
+            if (apps.any { it.pkg == pkg } || owner.packageManager.getLaunchIntentForPackage(pkg) != null) return pkg
         }
-
-        // 3. Exact label match among installed launchable apps
-        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        val apps = runCatching { pm.queryIntentActivities(intent, 0) }.getOrDefault(emptyList())
-        val exact = apps.firstOrNull {
-            it.loadLabel(pm).toString().trim().equals(clean, ignoreCase = true)
-        }
-        if (exact != null) return exact.activityInfo.packageName
-
-        // 4. Exact whole-word match in app label (avoids matching "com.android..." or partial unrelated names)
-        val wordMatch = apps.firstOrNull {
-            val words = it.loadLabel(pm).toString().lowercase(Locale.ROOT).split(Regex("\\s+"))
-            words.any { w -> w == lower }
-        }
-        return wordMatch?.activityInfo?.packageName
+        apps.firstOrNull { it.labelLower == lower }?.let { return it.pkg }
+        apps.firstOrNull { it.labelLower.split(Regex("\\s+")).any { w -> w == lower } }?.let { return it.pkg }
+        return null
     }
 
     private fun actionSignature(action: String, p: JSONObject): String = when (action) {
