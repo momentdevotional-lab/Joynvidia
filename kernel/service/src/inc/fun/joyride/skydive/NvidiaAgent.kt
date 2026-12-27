@@ -20,6 +20,7 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.speech.tts.Voice
 import android.util.Base64
 import android.util.Log
 import android.view.accessibility.AccessibilityNodeInfo
@@ -27,6 +28,7 @@ import inc.`fun`.joyride.MainActivity
 import inc.`fun`.joyride.NvidiaKeyStore
 import inc.`fun`.joyride.R
 import kotlinx.coroutines.*
+import kotlin.coroutines.resume
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -204,7 +206,7 @@ internal class NvidiaAgent(
                         ) {
                             engine.setLanguage(Locale.US)
                         }
-                        engine.setSpeechRate(1.05f)
+                        applyPreferredVoice(engine)
                         engine.setAudioAttributes(
                             AudioAttributes.Builder()
                                 .setUsage(AudioAttributes.USAGE_ASSISTANT)
@@ -224,6 +226,71 @@ internal class NvidiaAgent(
                 }
             }
         }
+    }
+
+    private fun applyPreferredVoice(engine: TextToSpeech) {
+        val preference = keyStore.voiceGender()
+        when (preference) {
+            NvidiaKeyStore.VoiceGender.AUTO -> {
+                engine.setPitch(1.0f)
+                engine.setSpeechRate(1.05f)
+            }
+            NvidiaKeyStore.VoiceGender.MALE -> {
+                val chosen = pickVoice(engine, wantMale = true)
+                if (chosen != null) {
+                    runCatching { engine.voice = chosen }
+                    engine.setPitch(0.95f)
+                } else {
+                    // Fallback so the user always gets a deeper male tone even with 1 installed voice.
+                    engine.setPitch(0.76f)
+                }
+                engine.setSpeechRate(1.0f)
+            }
+            NvidiaKeyStore.VoiceGender.FEMALE -> {
+                val chosen = pickVoice(engine, wantMale = false)
+                if (chosen != null) {
+                    runCatching { engine.voice = chosen }
+                    engine.setPitch(1.02f)
+                } else {
+                    engine.setPitch(1.12f)
+                }
+                engine.setSpeechRate(1.05f)
+            }
+        }
+    }
+
+    private fun pickVoice(engine: TextToSpeech, wantMale: Boolean): Voice? {
+        val allVoices = runCatching { engine.voices }.getOrNull() ?: return null
+        val targetLang = Locale.getDefault().language.lowercase(Locale.ROOT)
+        val sameLang = allVoices.filter {
+            it.locale?.language?.lowercase(Locale.ROOT) == targetLang
+        }.ifEmpty {
+            allVoices.filter { it.locale?.language?.lowercase(Locale.ROOT) == "en" }
+        }
+        if (sameLang.isEmpty()) return null
+
+        val maleHints = listOf("male", "-iom", "-iod", "-iob", "-tpd", "-tpc", "-rjs", "-gbd", "-gbb", "-end", "-ene", "-sfm", "-x-sfb")
+        val femaleHints = listOf("female", "-iog", "-iof", "-tpf", "-gba", "-gbc", "-ena", "-enc", "-sfg")
+
+        fun isMaleVoice(v: Voice): Boolean {
+            val name = v.name.lowercase(Locale.ROOT)
+            val feats = v.features?.joinToString(" ")?.lowercase(Locale.ROOT).orEmpty()
+            if (name.contains("female") || feats.contains("gender=female")) return false
+            if (name.contains("male") || feats.contains("gender=male")) return true
+            return maleHints.any { name.contains(it) }
+        }
+
+        fun isFemaleVoice(v: Voice): Boolean {
+            val name = v.name.lowercase(Locale.ROOT)
+            val feats = v.features?.joinToString(" ")?.lowercase(Locale.ROOT).orEmpty()
+            if (name.contains("female") || feats.contains("gender=female")) return true
+            return femaleHints.any { name.contains(it) }
+        }
+
+        val matches = sameLang.filter { if (wantMale) isMaleVoice(it) else isFemaleVoice(it) }
+        if (matches.isEmpty()) return null
+        // Prefer offline local voices for lower latency and zero lag.
+        return matches.sortedBy { if (it.isNetworkConnectionRequired) 1 else 0 }.firstOrNull()
     }
 
     private fun requestAudioFocus() {
@@ -544,7 +611,7 @@ internal class NvidiaAgent(
         withTimeoutOrNull(MAX_TTS_WAIT_MS + 500L) {
             suspendCancellableCoroutine<Unit> { cont ->
                 speak(text) {
-                    if (cont.isActive) cont.resume(Unit) {}
+                    if (cont.isActive) cont.resume(Unit)
                 }
             }
         }
@@ -564,7 +631,7 @@ internal class NvidiaAgent(
             main.post {
                 val epoch = owner.generation
                 val done: (Boolean) -> Unit = { ok ->
-                    if (cont.isActive) cont.resume(ok) {}
+                    if (cont.isActive) cont.resume(ok)
                 }
                 when (action) {
                     "tap", "click" -> {

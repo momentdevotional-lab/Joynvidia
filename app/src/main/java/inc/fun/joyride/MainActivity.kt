@@ -290,6 +290,21 @@ class MainActivity : ComponentActivity() {
             setSingleLine(true)
         }
 
+        val voiceGenders = NvidiaKeyStore.VoiceGender.entries
+        val voiceLabel = TextView(this).apply {
+            text = "AI voice:"
+            textSize = 13f
+            setPadding(0, dp(12), 0, dp(4))
+        }
+        val voiceSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(
+                this@MainActivity,
+                android.R.layout.simple_spinner_dropdown_item,
+                voiceGenders.map { it.label }
+            )
+            setSelection(voiceGenders.indexOf(keys.voiceGender()).coerceAtLeast(0))
+        }
+
         val statusText = TextView(this).apply {
             textSize = 12f
             setPadding(0, dp(10), 0, 0)
@@ -385,6 +400,8 @@ class MainActivity : ComponentActivity() {
         layout.addView(modelLabel)
         layout.addView(modelSpinner)
         layout.addView(customModel)
+        layout.addView(voiceLabel)
+        layout.addView(voiceSpinner)
         layout.addView(testButton)
         layout.addView(statusText)
 
@@ -409,6 +426,8 @@ class MainActivity : ComponentActivity() {
                     Toast.makeText(this, "Enter a valid https:// Base URL and model ID.", Toast.LENGTH_SHORT).show()
                     return@setPositiveButton
                 }
+                val chosenVoice = voiceGenders.getOrElse(voiceSpinner.selectedItemPosition) { NvidiaKeyStore.VoiceGender.AUTO }
+                keys.saveVoiceGender(chosenVoice)
                 keys.save(enteredKey, chosenModel, selectedProvider, customUrl)
                 Toast.makeText(this, "Saved ${selectedProvider.displayName} key.", Toast.LENGTH_SHORT).show()
                 if (advanceToAccess) show(Page.ACCESS) else refresh()

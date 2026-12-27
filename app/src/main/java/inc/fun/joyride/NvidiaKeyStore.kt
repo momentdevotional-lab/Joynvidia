@@ -20,6 +20,17 @@ import javax.net.ssl.HttpsURLConnection
  */
 class NvidiaKeyStore(context: Context) {
 
+    enum class VoiceGender(val id: String, val label: String) {
+        AUTO("auto", "Default voice"),
+        MALE("male", "Male voice"),
+        FEMALE("female", "Female voice");
+
+        companion object {
+            fun fromId(id: String?): VoiceGender =
+                entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: AUTO
+        }
+    }
+
     enum class Provider(
         val id: String,
         val displayName: String,
@@ -326,6 +337,13 @@ class NvidiaKeyStore(context: Context) {
 
     fun baseUrl(provider: Provider = activeProvider): String =
         (if (provider == Provider.CUSTOM) customBaseUrl() else provider.baseUrl).trimEnd('/')
+
+    fun voiceGender(): VoiceGender =
+        VoiceGender.fromId(store.getString("voice_gender", VoiceGender.AUTO.id))
+
+    fun saveVoiceGender(gender: VoiceGender) {
+        store.edit().putString("voice_gender", gender.id).apply()
+    }
 
     fun getKeyUrl(provider: Provider = activeProvider): String = provider.getKeyUrl
 
