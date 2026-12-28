@@ -17,3 +17,10 @@
 
 # Keep MediaPipe LLM inference classes accessed via JNI/reflection.
 -keep class com.google.mediapipe.tasks.genai.llminference.** { *; }
+
+# tasks-genai references MediaPipe framework image helpers (and two generated
+# protobuf runtime classes) that its own POM does not pull in. They are only
+# reached through the optional image-input path, so warn instead of failing R8.
+-dontwarn com.google.mediapipe.framework.image.**
+-dontwarn com.google.protobuf.ProtoField
+-dontwarn com.google.protobuf.ProtoPresenceCheckedField
