@@ -75,7 +75,7 @@ internal class NvidiaAgent(
         private const val CAPTURE_WAIT_MS = 180L
         private const val MAX_TOKENS = 160
         private const val MAX_TTS_WAIT_MS = 8_000L
-        private const val FLIGHT_MS = 140L
+        private const val FLIGHT_MS = 70L
         private const val STEP_SETTLE_MS = 130L
         private const val DUPLICATE_CMD_WINDOW_MS = 1_500L
 
@@ -1163,8 +1163,6 @@ internal class NvidiaAgent(
     private suspend fun executeAction(action: String, p: JSONObject): Boolean =
         suspendCancellableCoroutine { cont ->
             main.post {
-                owner.observe()
-                val epoch = owner.generation
                 val done: (Boolean) -> Unit = { ok ->
                     if (cont.isActive) cont.resume(ok)
                 }
@@ -1179,6 +1177,13 @@ internal class NvidiaAgent(
                     main.postDelayed({ done(true) }, FLIGHT_MS)
                     return@post Unit
                 }
+
+                val preview = screenPoint(action, p)
+                if (preview != null) {
+                    owner.moveCursor(preview.first, preview.second, press = false, travelMs = FLIGHT_MS)
+                }
+                owner.observe()
+                val epoch = owner.generation
 
                 when (action) {
                     "home" -> return@post done(ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME))
@@ -1265,11 +1270,6 @@ internal class NvidiaAgent(
                 if (captureWidth <= 0 || captureHeight <= 0) {
                     Log.w(TAG, "Action skipped: no frame dimensions yet")
                     return@post done(false)
-                }
-
-                val preview = screenPoint(action, p)
-                if (preview != null) {
-                    owner.moveCursor(preview.first, preview.second, press = false, travelMs = FLIGHT_MS)
                 }
 
                 if (epoch < 0) {

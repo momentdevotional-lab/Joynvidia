@@ -159,13 +159,11 @@ internal class SkydivePointer(context: Context) : FrameLayout(context) {
         greeting?.fadeOut()
     }
 
-    /** Visual feedback pulse at the cursor's current location when a command is heard. */
+    /** Immediately acknowledge a heard command by moving to screen center and pulsing there. */
     fun acknowledge() {
         showIfReady()
-        val pos = destination ?: return
-        val sx = if (pos.x + 41 * d > width) -1f else 1f
-        val sy = if (pos.y + 41 * d > height) -1f else 1f
-        applyPress(pos.x, pos.y, sx, sy, longPress = false)
+        if (width == 0 || height == 0) return
+        point(width / 2f, height / 2f, press = true, travelMs = ACKNOWLEDGE_MS)
     }
 
     fun targetChanged(available: Boolean) {
@@ -298,7 +296,7 @@ internal class SkydivePointer(context: Context) : FrameLayout(context) {
                 val startTy = cursor.translationY
                 moveAnimator?.cancel()
                 moveAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-                    duration = if (travelMs <= 0L) 0L else travelMs.coerceIn(120L, 160L)
+                    duration = if (travelMs <= 0L) 0L else travelMs.coerceIn(45L, 90L)
                     interpolator = glide
                     addUpdateListener { va ->
                         val frac = va.animatedValue as Float
@@ -335,6 +333,7 @@ internal class SkydivePointer(context: Context) : FrameLayout(context) {
 
     private companion object {
         const val GREETING_MS = 3_000L
+        const val ACKNOWLEDGE_MS = 70L
         const val PRESS_MS = 170L
         const val PRESS_DELAY_MAX = 450L
     }

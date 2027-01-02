@@ -239,6 +239,33 @@ class OverlayTest {
         }
     }
 
+    @Test fun hearingACommandMovesTheCursorToCenterImmediately() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            val laidOut = CountDownLatch(1)
+            val centered = CountDownLatch(1)
+            lateinit var pointer: SkydivePointer
+            scenario.onActivity { activity ->
+                pointer = SkydivePointer(activity)
+                activity.addContentView(pointer, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+                pointer.targetChanged(true)
+                pointer.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> laidOut.countDown() }
+            }
+            assertTrue(laidOut.await(3, TimeUnit.SECONDS))
+            scenario.onActivity {
+                val cursor = pointer.getChildAt(1)
+                pointer.acknowledge()
+                cursor.postOnAnimation(object : Runnable {
+                    override fun run() {
+                        if (abs(cursor.x + cursor.pivotX - pointer.width / 2f) < .01f &&
+                            abs(cursor.y + cursor.pivotY - pointer.height / 2f) < .01f) centered.countDown()
+                        else if (cursor.isAttachedToWindow) cursor.postOnAnimation(this)
+                    }
+                })
+            }
+            assertTrue(centered.await(3, TimeUnit.SECONDS))
+        }
+    }
+
     @Test fun penAndCaptionShareDesktopColorsAndPreserveHex() {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             scenario.onActivity { activity ->
