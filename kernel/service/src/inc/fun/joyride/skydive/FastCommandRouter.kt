@@ -11,6 +11,28 @@ import android.os.Bundle
 import android.view.accessibility.AccessibilityNodeInfo
 import kotlinx.coroutines.delay
 
+internal fun normalizeVoiceCommand(command: String): String {
+    var normalized = command.trim().replace(Regex("\\s+"), " ")
+    normalized = normalized.replace(Regex("(?i)^(?:hey\\s+)?nano(?:[, ]+|$)"), "")
+    normalized = normalized.replace(
+        Regex("(?i)^(?:(?:please\\s+)?(?:can|could|would|will) you(?: please)?|please)\\s+"),
+        ""
+    )
+    normalized = normalized.replace(Regex("(?i)\\s+(?:please|for me)$"), "")
+    return normalized.trim().trimEnd('.', '!', '?').trim()
+}
+
+internal fun splitVoiceCommandSequence(command: String): List<String> {
+    val normalized = normalizeVoiceCommand(command)
+    if (normalized.isEmpty()) return emptyList()
+    val boundary = Regex(
+        "(?i)\\s+(?:and then|then|and)\\s+" +
+            "(?=(?:open|launch|start|go to|scroll|swipe|tap|click|press|select|type|write|enter|paste|" +
+            "go back|back|go home|home|recents|recent apps|notifications|quick settings)\\b)"
+    )
+    return normalized.split(boundary).map(::normalizeVoiceCommand).filter(String::isNotEmpty)
+}
+
 /**
  * Local zero-API-key command router for Nano.
  * Handles app launches, global navigation, visible node taps, and text entry in <300ms.
@@ -19,7 +41,12 @@ class FastCommandRouter(
     private val service: AccessibilityService,
     private val cursorOverlay: NanoCursorOverlay? = null
 ) {
-    data class RouteResult(val handled: Boolean, val spokenReply: String, val actionTag: String = "")
+    data class RouteResult(
+        val recognized: Boolean,
+        val succeeded: Boolean,
+        val spokenReply: String,
+        val actionTag: String = ""
+    )
     private data class AppEntry(val key: String, val label: String, val pkg: String)
 
     private val cachedApps = mutableListOf<AppEntry>()
@@ -55,9 +82,33 @@ class FastCommandRouter(
     }
 
     suspend fun route(command: String): RouteResult {
-        val trimmed = command.trim().replace(Regex("\\s+"), " ")
-        val lower = trimmed.lowercase().trimEnd('.', '!', '?')
-        if (lower.isEmpty()) return RouteResult(false, "")
+        val steps = splitVoiceCommandSequence(command)
+        if (steps.isEmpty()) return RouteResult(false, false, "")
+        val results = mutableListOf<RouteResult>()
+        for (step in steps) {
+            val previous = results.lastOrNull()
+            if (previous?.succeeded == true &&
+                (previous.actionTag.startsWith("open:") || previous.actionTag.startsWith("global:"))
+            ) {
+                delay(350L)
+            }
+            results += routeSingle(step)
+        }
+        if (results.size == 1) return results.single()
+        return RouteResult(
+            recognized = results.any { it.recognized },
+            succeeded = results.all { it.recognized && it.succeeded },
+            spokenReply = results.mapIndexed { index, result ->
+                result.spokenReply.ifBlank { "I didn't understand step ${index + 1}." }
+            }.joinToString(" "),
+            actionTag = results.joinToString("+") { it.actionTag }.take(120)
+        )
+    }
+
+    private suspend fun routeSingle(trimmed: String): RouteResult {
+        val actionText = trimmed.replace(Regex("(?i)\\s+now$"), "").trim()
+        val lower = actionText.lowercase()
+        if (lower.isEmpty()) return RouteResult(false, false, "")
 
         val globalAction = when (lower) {
             "go back", "back", "navigate back" -> AccessibilityService.GLOBAL_ACTION_BACK to "Going back."
@@ -69,36 +120,49 @@ class FastCommandRouter(
         }
         if (globalAction != null) {
             val ok = service.performGlobalAction(globalAction.first)
-            return RouteResult(ok, if (ok) globalAction.second else "Couldn't do that right now.", "global:${globalAction.first}")
+            return RouteResult(true, ok, if (ok) globalAction.second else "Couldn't do that right now.", "global:${globalAction.first}")
         }
 
-        if (lower == "scroll down" || lower == "swipe down") {
+        if (lower in setOf("scroll down", "swipe down", "scroll to bottom", "scroll down a bit", "scroll down a little")) {
             val ok = scroll(down = true)
-            return RouteResult(ok, if (ok) "Scrolling down." else "Couldn't scroll down.", "scroll_down")
+            return RouteResult(true, ok, if (ok) "Scrolling down." else "Couldn't scroll down.", "scroll_down")
         }
-        if (lower == "scroll up" || lower == "swipe up") {
+        if (lower in setOf("scroll up", "swipe up", "scroll to top", "scroll up a bit", "scroll up a little")) {
             val ok = scroll(down = false)
-            return RouteResult(ok, if (ok) "Scrolling up." else "Couldn't scroll up.", "scroll_up")
+            return RouteResult(true, ok, if (ok) "Scrolling up." else "Couldn't scroll up.", "scroll_up")
         }
 
-        Regex("^(?:open|launch|start)\\s+(.+)$").find(lower)?.let { m ->
-            val app = launchAppByName(m.groupValues[1].trim())
-            if (app != null) return RouteResult(true, "Opening ${app.label}.", "open:${app.pkg}")
+        Regex("^(?:open|launch|start|go to)\\s+(.+)$").find(lower)?.let { m ->
+            val target = m.groupValues[1].trim().removePrefix("the ").removeSuffix(" app").trim()
+            val app = launchAppByName(target)
+            return if (app != null) {
+                RouteResult(true, true, "Opening ${app.label}.", "open:${app.pkg}")
+            } else {
+                RouteResult(true, false, "I couldn't find an installed app called $target.", "open:$target")
+            }
         }
 
-        Regex("^(?:type|write|enter)\\s+(.+)$", RegexOption.IGNORE_CASE).find(trimmed)?.let { m ->
+        Regex("^(?:type|write|enter|paste)\\s+(.+?)(?:\\s+(?:into|in)\\s+(?:the\\s+)?(.+))?$", RegexOption.IGNORE_CASE)
+            .find(trimmed)?.let { m ->
             val value = m.groupValues[1].trim().removeSurrounding("\"")
-            val ok = injectText(value)
-            return RouteResult(ok, if (ok) "Typed $value." else "No editable box found.", "type_text")
+            val field = m.groupValues.getOrNull(2)?.trim()?.takeIf(String::isNotEmpty)
+            val tappedField = field == null || tapNodeByLabel(field)
+            val ok = tappedField && injectText(value)
+            val reply = when {
+                ok -> "Typed $value."
+                field != null && !tappedField -> "I couldn't find the $field field on screen."
+                else -> "I couldn't find an editable text field. Open or tap a text field first."
+            }
+            return RouteResult(true, ok, reply, "type_text")
         }
 
-        Regex("^(?:tap|click|press|select)\\s+(?:on\\s+|the\\s+)?(.+)$", RegexOption.IGNORE_CASE).find(trimmed)?.let { m ->
+        Regex("^(?:tap|click|press|select)\\s+(?:on\\s+|the\\s+)?(.+)$", RegexOption.IGNORE_CASE).find(actionText)?.let { m ->
             val target = m.groupValues[1].trim().removeSurrounding("\"")
             val ok = tapNodeByLabel(target)
-            return RouteResult(ok, if (ok) "Tapped $target." else "Couldn't find $target on screen.", "tap:$target")
+            return RouteResult(true, ok, if (ok) "Tapped $target." else "Couldn't find $target on screen.", "tap:$target")
         }
 
-        return RouteResult(false, "")
+        return RouteResult(false, false, "")
     }
 
     private fun launchAppByName(raw: String): AppEntry? {
@@ -136,26 +200,47 @@ class FastCommandRouter(
 
     private suspend fun tapNodeByLabel(label: String): Boolean {
         val root = service.rootInActiveWindow ?: return false
-        val q = label.lowercase()
-        val exact = findFirst(root) { node ->
-            node.isVisibleToUser && (
-                node.text?.toString()?.trim()?.lowercase() == q ||
-                    node.contentDescription?.toString()?.trim()?.lowercase() == q
-                )
+        val normalized = label.lowercase().trim()
+        val withoutArticle = normalized.removePrefix("the ")
+        val queries = listOf(
+            normalized,
+            normalized.removeSuffix(" field"),
+            normalized.removeSuffix(" box"),
+            normalized.removeSuffix(" button"),
+            withoutArticle,
+            withoutArticle.removeSuffix(" field"),
+            withoutArticle.removeSuffix(" box"),
+            withoutArticle.removeSuffix(" button")
+        ).distinct().filter(String::isNotEmpty)
+        var node: AccessibilityNodeInfo? = null
+        for (query in queries) {
+            node = findFirst(root) { candidate ->
+                candidate.isVisibleToUser && (
+                    candidate.text?.toString()?.trim()?.lowercase() == query ||
+                        candidate.contentDescription?.toString()?.trim()?.lowercase() == query
+                    )
+            }
+            if (node != null) break
         }
-        val node = exact ?: findFirst(root) { node ->
-            node.isVisibleToUser && (
-                node.text?.toString()?.lowercase()?.contains(q) == true ||
-                    node.contentDescription?.toString()?.lowercase()?.contains(q) == true
-                )
-        } ?: return false
+        if (node == null) {
+            for (query in queries) {
+                node = findFirst(root) { candidate ->
+                    candidate.isVisibleToUser && (
+                        candidate.text?.toString()?.lowercase()?.contains(query) == true ||
+                            candidate.contentDescription?.toString()?.lowercase()?.contains(query) == true
+                        )
+                }
+                if (node != null) break
+            }
+        }
+        val targetNode = node ?: return false
 
         val rect = Rect()
-        node.getBoundsInScreen(rect)
+        targetNode.getBoundsInScreen(rect)
         if (cursorOverlay != null && !rect.isEmpty) {
             if (cursorOverlay.tapAt(rect.exactCenterX(), rect.exactCenterY())) return true
         }
-        var cur: AccessibilityNodeInfo? = node
+        var cur: AccessibilityNodeInfo? = targetNode
         repeat(5) {
             if (cur?.isClickable == true && cur?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true) return true
             cur = cur?.parent
@@ -170,7 +255,11 @@ class FastCommandRouter(
             ?: return false
 
         if (!node.isFocused) {
-            node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            val bounds = Rect()
+            node.getBoundsInScreen(bounds)
+            val focused = cursorOverlay != null && !bounds.isEmpty &&
+                cursorOverlay.tapAt(bounds.exactCenterX(), bounds.exactCenterY())
+            if (!focused) node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
             delay(180L)
         }
         val bundle = Bundle().apply {

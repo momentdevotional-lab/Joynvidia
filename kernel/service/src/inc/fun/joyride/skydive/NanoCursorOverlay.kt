@@ -44,7 +44,7 @@ import kotlin.math.roundToInt
  * [FLAG_LAYOUT_IN_SCREEN] so the cursor never blocks taps or steals keyboard focus.
  *
  * Moving to a target animates `layoutParams.x` and `layoutParams.y` on [Dispatchers.Main] over
- * 150 ms with [FastOutSlowInInterpolator] and calls [WindowManager.updateViewLayout] every frame
+ * 45–90 ms with [FastOutSlowInInterpolator] and calls [WindowManager.updateViewLayout] every frame
  * **before** dispatching any [AccessibilityService.dispatchGesture] call.
  */
 class NanoCursorOverlay(private val service: AccessibilityService) : AutoCloseable {
@@ -150,7 +150,7 @@ class NanoCursorOverlay(private val service: AccessibilityService) : AutoCloseab
     }
 
     /**
-     * Smoothly glides the cursor arrow tip to ([targetX], [targetY]) over [durationMs] (default 150ms)
+     * Smoothly glides the cursor arrow tip to ([targetX], [targetY]) over [durationMs] (default 70ms)
      * by updating [WindowManager.LayoutParams.x] and [WindowManager.LayoutParams.y] every frame on
      * [Dispatchers.Main]. Suspends until the animation lands.
      */
@@ -176,7 +176,7 @@ class NanoCursorOverlay(private val service: AccessibilityService) : AutoCloseab
         suspendCancellableCoroutine<Unit> { cont ->
             moveAnimator?.cancel()
             val animator = ValueAnimator.ofFloat(0f, 1f).apply {
-                duration = durationMs.coerceIn(120L, 180L)
+                duration = durationMs.coerceIn(45L, 90L)
                 interpolator = this@NanoCursorOverlay.interpolator
                 addUpdateListener { va ->
                     val f = va.animatedValue as Float
@@ -215,6 +215,12 @@ class NanoCursorOverlay(private val service: AccessibilityService) : AutoCloseab
         moveTo(targetX, targetY, DEFAULT_MOVE_MS)
         withContext(Dispatchers.Main) { playPulse(longPress) }
         return dispatchTapGesture(targetX, targetY, if (longPress) 600L else 45L)
+    }
+
+    suspend fun acknowledge() {
+        val bounds = screenBounds()
+        moveTo(bounds.width() / 2f, bounds.height() / 2f, ACKNOWLEDGE_MOVE_MS)
+        withContext(Dispatchers.Main) { playPulse(longPress = false) }
     }
 
     /** Moves the cursor to the start of a swipe, then dispatches a smooth swipe gesture. */
@@ -300,6 +306,7 @@ class NanoCursorOverlay(private val service: AccessibilityService) : AutoCloseab
 
     companion object {
         private const val TAG = "NanoCursorOverlay"
-        const val DEFAULT_MOVE_MS = 150L
+        private const val ACKNOWLEDGE_MOVE_MS = 70L
+        const val DEFAULT_MOVE_MS = 70L
     }
 }

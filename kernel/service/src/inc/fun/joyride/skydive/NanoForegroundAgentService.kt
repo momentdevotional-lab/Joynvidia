@@ -172,17 +172,24 @@ class NanoForegroundAgentService : Service() {
 
         updateNotification("Working: ${text.take(40)}")
         scope.launch {
+            cursorOverlay?.acknowledge()
             val fast = router?.route(text)
-            if (fast?.handled == true) {
-                recordStep("user:$text -> ${fast.actionTag}")
-                checkStuckLoop(fast.actionTag)
+            if (fast?.recognized == true) {
+                if (fast.succeeded) {
+                    recordStep("user:$text -> ${fast.actionTag}")
+                    checkStuckLoop(fast.actionTag)
+                } else {
+                    recordStep("user:$text -> failed:${fast.actionTag}")
+                }
                 voice?.speak(fast.spokenReply)
                 updateNotification("Ready")
                 return@launch
             }
 
             // Optional zero-key offline LLM reasoning when enabled and a model is loaded.
-            if (keys.brainMode() == NvidiaKeyStore.BrainMode.OFFLINE_LOCAL_LLM && localBrain?.isModelLoaded() == true) {
+            if (keys.brainMode() == NvidiaKeyStore.BrainMode.OFFLINE_LOCAL_LLM &&
+                localBrain?.isModelLoaded() == true && !isDeviceOperationRequest(text)
+            ) {
                 val prompt = buildLocalPrompt(text)
                 val reply = localBrain?.generateReply(prompt)
                 if (!reply.isNullOrBlank()) {
@@ -193,11 +200,23 @@ class NanoForegroundAgentService : Service() {
                 }
             }
 
-            // Fallback friendly spoken guidance when no cloud key or local model is configured.
-            voice?.speak("I can open apps, scroll, go back, tap items, and type instantly. Try saying open Chrome or scroll down.")
+            // Do not claim a failed or unsupported request was completed in instant mode.
+            voice?.speak(
+                "I didn't recognize that request in Instant mode. I can open apps, navigate, scroll, " +
+                    "tap visible labels, or type into an open text field. For broader instructions, " +
+                    "configure Cloud BYOK with an API key."
+            )
             updateNotification("Ready")
         }
     }
+
+    private fun isDeviceOperationRequest(command: String): Boolean =
+        Regex(
+            "^(?:open|launch|start|go to|bring up|show|tap|click|press|select|scroll|swipe|type|write|" +
+                "enter|paste|back|go back|home|go home|recents|notifications|quick settings|search|find|" +
+                "send|message|call|turn on|turn off|set)\\b",
+            RegexOption.IGNORE_CASE
+        ).containsMatchIn(normalizeVoiceCommand(command))
 
     private fun buildLocalPrompt(userCommand: String): String {
         val recent = stepHistory.joinToString("\n")
